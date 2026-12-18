@@ -1,0 +1,78 @@
+# DS3 Mod Manager
+
+A small Windows desktop app for **Dark Souls III** that does two things:
+
+1. **Mod profiles** — named sets of mod folders, switchable, launched through [Mod Engine 2](https://github.com/soulsmods/ModEngine2).
+2. **Safe save swapping** — keeps a *vanilla* (online) save and a *modded* (offline) save and swaps the live one between them, backing up first every time.
+
+> **Modded profiles launch OFFLINE. Never go online on a modded save — soft-ban risk.**
+> This app does not touch Easy Anti-Cheat or the network and has no ban-evasion logic. The "offline" flag on a profile is a reminder, not enforcement: start the game offline yourself.
+
+## Requirements
+
+- Windows 10/11, Python 3.11+
+- Dark Souls III (Steam), started at least once so the save folder exists
+- [Mod Engine 2](https://github.com/soulsmods/ModEngine2) (the `modengine2_launcher.exe` build). The upstream repository is **archived**; its successor is [me3](https://github.com/garyttierney/me3). This app targets the ME2 launcher.
+
+## Run
+
+```
+pip install -r requirements.txt
+python -m ds3modmanager.app
+```
+
+Tests (no Windows or game needed; they only use temp folders and fake save bytes):
+
+```
+python -m pytest
+```
+
+## First-time setup
+
+1. **Settings** tab: set the DS3 `Game` folder (auto-detect looks in your Steam libraries) and the path to `modengine2_launcher.exe`. The SteamID64 is auto-detected from your save folder; override it only if you have several Steam accounts.
+2. **Saves** tab: press **Set up vanilla & modded slots**. This takes a backup, then copies your current live save into both slots. Your live save is not changed.
+
+## Saves — how the swap stays safe
+
+- Every switch first takes a timestamped backup of the live save, then stores your in-progress play back into the slot you are leaving, then installs the target slot's save.
+- Copies are staged next to the destination, checked (size and SHA-256), then moved into place atomically. A failure at any step leaves the live save as it was.
+- Switching and restoring are refused while `DarkSoulsIII.exe` is running.
+- The app **never deletes** backups or slots. They accumulate in `%APPDATA%\DS3ModManager\backups` (or the folder you choose in Settings). Clean up by hand when you want to.
+- Restoring a backup first snapshots the current live save, so a restore is itself undoable.
+
+Data lives in `%APPDATA%\DS3ModManager\`: `settings.json`, `profiles\*.json`, `saves\<slot>\`, `backups\`, and `generated\config_darksouls3.toml`.
+
+## Profiles
+
+A profile is a name, an ordered list of **existing mod folders** (top = loaded first; the app does not copy or manage mods), an offline flag, an optional save slot, and notes.
+
+**Launch** writes a Mod Engine 2 config generated from the profile to `%APPDATA%\DS3ModManager\generated\` (your own ME2 config files are never modified), switches to the profile's save slot if one is set (after you confirm), then starts `modengine2_launcher.exe -t ds3 -c <config> [--game-path <DarkSoulsIII.exe>]`. If the save switch fails the game is not started.
+
+Things to know:
+
+- The generated config contains only the profile's mods. Extra ME2 settings you may have in your own config (for example `external_dlls` for Seamless Coop) are not carried over.
+- `-t ds3` is inferred from the ME2 release's `launchmod_darksouls3.bat` / `config_darksouls3.toml`. If your launcher rejects it, check that bundled `.bat` for the flag it uses and change `GAME_TYPE` in `ds3modmanager/core/modengine.py`.
+
+## Layout
+
+```
+ds3modmanager/
+  app.py            entry point
+  context.py        wires settings + managers together
+  core/             pure Python, no Qt: config, saves, profiles, modengine, _fs
+  ui/               PySide6: main_window, profiles_tab, saves_tab, settings_tab, dialogs
+tests/              pytest (core + headless UI)
+```
+
+## Out of scope (v1)
+
+A managed mod library, Nexus integration, load-order conflict detection, auto-update, original `dinput8` ME2, and swapping DS3's own `.sl2.bak` file.
+
+## Build an .exe (optional)
+
+```
+pip install pyinstaller
+pyinstaller ds3modmanager.spec
+```
+
+The result is in `dist\DS3ModManager\`. Not yet tested on a real Windows machine.
