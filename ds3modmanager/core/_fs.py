@@ -3,9 +3,29 @@ from __future__ import annotations
 
 import hashlib
 import os
+import re
 import shutil
 import tempfile
 from pathlib import Path
+
+
+_NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9 _.\-]{0,47}")
+_WINDOWS_DEVICE_NAMES = {"con", "prn", "aux", "nul", *(f"com{i}" for i in range(1, 10)), *(f"lpt{i}" for i in range(1, 10))}
+
+
+def is_safe_name(name: object) -> bool:
+    """True if ``name`` is safe to use as a file/folder name on Windows and POSIX.
+
+    1-48 chars of letters, digits, space, ``_ . -``; must start with a letter or digit,
+    must not end in a dot or space, and must not be a reserved Windows device name.
+    Uses ``fullmatch`` because ``$`` would also accept a trailing newline.
+    """
+    return (
+        isinstance(name, str)
+        and _NAME_RE.fullmatch(name) is not None
+        and not name.endswith((".", " "))
+        and name.split(".")[0].strip().lower() not in _WINDOWS_DEVICE_NAMES
+    )
 
 
 class IntegrityError(OSError):

@@ -30,8 +30,6 @@ RESERVED_SLOTS = ("vanilla", "modded")
 GAME_PROCESS = "DarkSoulsIII.exe"
 PREFERRED_SAVE_NAME = "DS30000.sl2"
 
-_SLOT_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 _.\-]{0,47}$")
-_WINDOWS_DEVICE_NAMES = {"con", "prn", "aux", "nul", *(f"com{i}" for i in range(1, 10)), *(f"lpt{i}" for i in range(1, 10))}
 _BACKUP_RE = re.compile(r"^(\d{8}-\d{6}-\d{6})(?:-(\d+))?__([a-z0-9-]+)__(.+)$")
 _TS_FORMAT = "%Y%m%d-%H%M%S-%f"
 
@@ -75,13 +73,7 @@ def is_ds3_running(run: Callable = subprocess.run, platform: str = os.name) -> b
 
 
 def validate_slot_name(name: str) -> str:
-    bad = (
-        not isinstance(name, str)
-        or not _SLOT_RE.match(name)
-        or name.endswith((".", " "))
-        or name.split(".")[0].strip().lower() in _WINDOWS_DEVICE_NAMES
-    )
-    if bad:
+    if not _fs.is_safe_name(name):
         raise SaveError(
             f"Invalid slot name {name!r}: use 1-48 letters, digits, spaces, '-', '_' or '.', "
             "starting with a letter or digit."

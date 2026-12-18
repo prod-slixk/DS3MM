@@ -55,6 +55,7 @@ def test_settings_round_trip(paths: AppPaths) -> None:
         backup_dir="D:/backups",
         steam_id="76561198000000001",
         live_slot="vanilla",
+        active_profile="Convergence",
     )
     save_settings(paths, original)
     assert load_settings(paths) == original
@@ -163,3 +164,12 @@ def test_detect_game_path_follows_libraryfolders_vdf(tmp_path: Path) -> None:
 
 def test_detect_game_path_none_when_absent(tmp_path: Path) -> None:
     assert detect_game_path(steam_roots=[tmp_path / "Steam"]) is None
+
+
+@pytest.mark.parametrize("bad", ["123\n", "\u0661\u0662\u0663", "12 3", ""])
+def test_detect_steam_id_rejects_sneaky_overrides(paths: AppPaths, bad: str) -> None:
+    if bad == "":
+        assert detect_steam_id(paths, override=bad) is None  # empty means "no override"
+    else:
+        with pytest.raises(ConfigError, match="SteamID64"):
+            detect_steam_id(paths, override=bad)

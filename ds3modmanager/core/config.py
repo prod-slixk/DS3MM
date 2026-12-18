@@ -18,7 +18,7 @@ APP_DIR_NAME = "DS3ModManager"
 DS3_SAVE_DIR_NAME = "DarkSoulsIII"
 DS3_GAME_SUBPATH = Path("steamapps") / "common" / "DARK SOULS III" / "Game"
 
-_STEAM_ID_RE = re.compile(r"^\d+$")
+_STEAM_ID_RE = re.compile(r"[0-9]+")
 _VDF_PATH_RE = re.compile(r'"path"\s+"([^"]+)"')
 
 
@@ -73,6 +73,7 @@ class Settings:
     backup_dir: str | None = None
     steam_id: str | None = None  # user override; None means auto-detect
     live_slot: str | None = None  # name of the slot currently in the live save file
+    active_profile: str | None = None  # profile the Launch button uses
 
     def effective_backup_dir(self, paths: AppPaths) -> Path:
         return Path(self.backup_dir) if self.backup_dir else paths.default_backups_dir
@@ -111,7 +112,7 @@ def detect_steam_id(paths: AppPaths, override: str | None = None) -> str | None:
     modified most recently is chosen; ``None`` if there is no such folder.
     """
     if override:
-        if not _STEAM_ID_RE.match(override):
+        if not _STEAM_ID_RE.fullmatch(override):
             raise ConfigError(f"Invalid SteamID64 override: {override!r} (digits only).")
         return override
     root = paths.ds3_save_root
@@ -119,7 +120,7 @@ def detect_steam_id(paths: AppPaths, override: str | None = None) -> str | None:
         return None
     scored: list[tuple[bool, float, str]] = []
     for child in root.iterdir():
-        if not (child.is_dir() and _STEAM_ID_RE.match(child.name)):
+        if not (child.is_dir() and _STEAM_ID_RE.fullmatch(child.name)):
             continue
         saves = [p for p in child.iterdir() if p.is_file() and p.suffix.lower() == ".sl2"]
         mtime = max((p.stat().st_mtime for p in saves), default=child.stat().st_mtime)

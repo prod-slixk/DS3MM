@@ -124,7 +124,7 @@ def test_find_live_save_prefers_ds30000_when_several(env: Env) -> None:
 
 # ---------- slot names ----------
 
-@pytest.mark.parametrize("name", ["", " ", "../x", "a/b", "a\\b", "CON", "nul", "com1", ".hidden", "x" * 80, "trail.", "bad:name", "-lead"])
+@pytest.mark.parametrize("name", ["", " ", "../x", "a/b", "a\\b", "CON", "nul", "com1", ".hidden", "x" * 80, "trail.", "bad:name", "-lead", "vanilla\n", "ok\r\n"])
 def test_invalid_slot_names_rejected(env: Env, name: str) -> None:
     with pytest.raises(SaveError, match="slot name"):
         env.mgr.create_slot(name)
