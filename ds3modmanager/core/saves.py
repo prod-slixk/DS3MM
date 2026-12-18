@@ -128,7 +128,18 @@ class SaveManager:
             raise SaveError(str(exc)) from exc
         folder = self.paths.ds3_save_root / steam_id if steam_id else None
         if folder is None or not folder.is_dir():
-            raise SaveError(f"Could not find the Dark Souls III save folder under {self.paths.ds3_save_root}.")
+            root = self.paths.ds3_save_root
+            if not root.is_dir():
+                raise SaveError(f"Could not find the Dark Souls III save folder {root}.")
+            if self.settings.steam_id:
+                raise SaveError(
+                    f"The SteamID64 override {self.settings.steam_id} has no save folder in {root}. "
+                    "Correct it in the Settings tab, or clear it to detect the account automatically."
+                )
+            raise SaveError(
+                f"There is no Steam account folder in the Dark Souls III save folder {root}. "
+                "Start the game once and create a character, then try again."
+            )
         return folder
 
     def find_live_save(self) -> Path | None:

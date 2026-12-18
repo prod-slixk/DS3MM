@@ -31,7 +31,7 @@ python -m pytest
 
 ## First-time setup
 
-1. **Settings** tab: set the DS3 `Game` folder (auto-detect looks in your Steam libraries) and the path to `modengine2_launcher.exe`. The SteamID64 is auto-detected from your save folder; override it only if you have several Steam accounts.
+1. **Settings** tab: set the DS3 `Game` folder (auto-detect looks in your Steam libraries) and the path to `modengine2_launcher.exe`. Your Steam account's save folder is detected automatically. Dark Souls III names it after your SteamID64 in hexadecimal (16 characters starting with `01100001`). Override it only if you have several Steam accounts; the usual 17-digit SteamID64 works too.
 2. **Saves** tab: press **Set up vanilla & modded slots**. This takes a backup, then copies your current live save into both slots. Your live save is not changed.
 
 ## Saves — how the swap stays safe

@@ -18,7 +18,11 @@ APP_DIR_NAME = "DS3ModManager"
 DS3_SAVE_DIR_NAME = "DarkSoulsIII"
 DS3_GAME_SUBPATH = Path("steamapps") / "common" / "DARK SOULS III" / "Game"
 
-_STEAM_ID_RE = re.compile(r"[0-9]+")
+# DS3 names each account's save folder after the SteamID64 in hexadecimal (16 digits, "01100001" first).
+# The usual decimal form (17 digits, "7656119" first) is accepted too. Nothing looser: a folder a player
+# made by hand, such as "20261217", must never be mistaken for the live save.
+_HEX_ID_RE = re.compile(r"01100001[0-9a-fA-F]{8}")
+_DECIMAL_ID_RE = re.compile(r"7656119[0-9]{10}")
 _VDF_PATH_RE = re.compile(r'"path"\s+"([^"]+)"')
 
 
@@ -71,7 +75,7 @@ class AppPaths:
 
     @property
     def ds3_save_root(self) -> Path:
-        """``%APPDATA%\\DarkSoulsIII`` — holds one ``<SteamID64>`` folder per account."""
+        """``%APPDATA%\\DarkSoulsIII`` — holds one folder per Steam account, named after its SteamID64 in hex."""
         return self.appdata / DS3_SAVE_DIR_NAME
 
 
@@ -225,23 +229,36 @@ def save_settings(paths: AppPaths, settings: Settings) -> None:
     atomic_write_text(paths.settings_file, json.dumps(asdict(settings), indent=2) + "\n")
 
 
-def detect_steam_id(paths: AppPaths, override: str | None = None) -> str | None:
-    """Return the SteamID64 folder name that holds the live DS3 save.
+def _is_steam_id(text: str) -> bool:
+    return bool(_HEX_ID_RE.fullmatch(text) or _DECIMAL_ID_RE.fullmatch(text))
 
-    ``override`` (from settings) wins but must be numeric. Otherwise the numeric
-    folder under ``%APPDATA%\\DarkSoulsIII`` that contains a ``.sl2`` and was
+
+def _other_form(steam_id: str) -> str:
+    """The same SteamID64 in the other notation (decimal <-> the hexadecimal DS3 uses for its folders)."""
+    return f"{int(steam_id):016x}" if _DECIMAL_ID_RE.fullmatch(steam_id) else str(int(steam_id, 16))
+
+
+def detect_steam_id(paths: AppPaths, override: str | None = None) -> str | None:
+    """Return the name of the account folder that holds the live DS3 save.
+
+    ``override`` (from settings) wins. It must be a SteamID64, in decimal or in hexadecimal, and finds
+    the account's folder in either form; it is returned as typed if there is no such folder.
+    Otherwise the account folder under ``%APPDATA%\\DarkSoulsIII`` that contains a ``.sl2`` and was
     modified most recently is chosen; ``None`` if there is no such folder.
     """
-    if override:
-        if not _STEAM_ID_RE.fullmatch(override):
-            raise ConfigError(f"Invalid SteamID64 override: {override!r} (digits only).")
-        return override
     root = paths.ds3_save_root
+    if override:
+        if not _is_steam_id(override):
+            raise ConfigError(
+                f"Invalid SteamID64 override: {override!r}. Use the 17-digit SteamID64 (it starts with 7656119) "
+                "or the name of the account's save folder (it starts with 01100001)."
+            )
+        return next((n for n in (override, _other_form(override)) if (root / n).is_dir()), override)
     if not root.is_dir():
         return None
     scored: list[tuple[bool, float, str]] = []
     for child in root.iterdir():
-        if not (child.is_dir() and _STEAM_ID_RE.fullmatch(child.name)):
+        if not (child.is_dir() and _is_steam_id(child.name)):
             continue
         saves = [p for p in child.iterdir() if p.is_file() and p.suffix.lower() == ".sl2"]
         mtime = max((p.stat().st_mtime for p in saves), default=child.stat().st_mtime)

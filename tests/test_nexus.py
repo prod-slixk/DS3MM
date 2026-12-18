@@ -393,7 +393,7 @@ def test_requests_identify_the_app() -> None:
     transport = FakeTransport()
     NexusClient(transport).search_mods()
     headers = headers_of(transport.last)
-    assert __version__ == "1.3.0"
+    assert __version__ == "1.3.1"
     assert headers["application-name"] == "DS3ModManager"
     assert headers["application-version"] == __version__
     assert headers["user-agent"] == f"DS3ModManager/{__version__}"

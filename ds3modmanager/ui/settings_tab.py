@@ -168,7 +168,7 @@ class SettingsTab(QWidget):
         form.addRow("Backup folder:", self._row(self.backup_edit, ("Browse…", self.browse_backup)))
         form.addRow("Mod library folder:", self._row(self.mods_edit, ("Browse…", self.browse_mods)))
         form.addRow("SteamID64 override:", self.steam_edit)
-        form.addRow("Detected SteamID64:", self.detected_label)
+        form.addRow("Detected save folder:", self.detected_label)
 
         save_btn = QPushButton("Save settings")
         save_btn.clicked.connect(self.save)

@@ -27,7 +27,7 @@ from ds3modmanager.ui.profiles_tab import ProfilesTab  # noqa: E402
 from ds3modmanager.ui.saves_tab import SavesTab  # noqa: E402
 from ds3modmanager.ui.settings_tab import SettingsTab  # noqa: E402
 
-STEAM = "76561198000000001"
+STEAM = "01100001025e4c01"  # DS3 names the folder after the SteamID64 in hexadecimal (made-up account)
 V0 = b"VANILLA-CHARACTER-LV10|" * 400
 V1 = b"VANILLA-CHARACTER-LV35|" * 410  # vanilla after some play
 M0 = b"MODDED-CHARACTER-LV80|" * 390

@@ -137,6 +137,40 @@ def test_detect_steam_id_rejects_non_numeric_override(paths: AppPaths) -> None:
         detect_steam_id(paths, override="../evil")
 
 
+DECIMAL_ID = "76561198000000001"
+HEX_ID = "01100001025e4c01"  # the same made-up account, the way DS3 names its save folder
+
+
+def test_detect_steam_id_finds_the_hexadecimal_folder_ds3_creates(paths: AppPaths) -> None:
+    """The layout of a real install: a hex account folder next to files and folders that are not accounts."""
+    _mk_steam_dir(paths, HEX_ID)
+    (paths.ds3_save_root / "GraphicsConfig.xml").write_text("<config/>")
+    (paths.ds3_save_root / "steam_autocloud.vdf").write_text("")
+    (paths.ds3_save_root / "unmodded").mkdir()
+    assert detect_steam_id(paths) == HEX_ID
+
+
+def test_detect_steam_id_accepts_an_uppercase_hex_folder(paths: AppPaths) -> None:
+    _mk_steam_dir(paths, HEX_ID.upper())
+    assert detect_steam_id(paths) == HEX_ID.upper()
+
+
+@pytest.mark.parametrize("name", ["20261217", "1", "deadbeefdeadbeef", "01100001025e4c01 - Copy", "01100001025e4c0", "01100001025e4c011"])
+def test_detect_steam_id_never_takes_a_players_own_folder_for_an_account(paths: AppPaths, name: str) -> None:
+    """A hand-made backup folder can hold a newer .sl2 than the live one; it must never become the live save."""
+    _mk_steam_dir(paths, name, mtime=2_000)
+    assert detect_steam_id(paths) is None
+    _mk_steam_dir(paths, HEX_ID, mtime=1_000)
+    assert detect_steam_id(paths) == HEX_ID
+
+
+@pytest.mark.parametrize("override", [DECIMAL_ID, HEX_ID])
+@pytest.mark.parametrize("folder", [DECIMAL_ID, HEX_ID])
+def test_detect_steam_id_override_finds_the_folder_in_either_form(paths: AppPaths, override: str, folder: str) -> None:
+    _mk_steam_dir(paths, folder)
+    assert detect_steam_id(paths, override=override) == folder
+
+
 # ---------- Game path detection ----------
 
 def _fake_steam_library(root: Path) -> Path:

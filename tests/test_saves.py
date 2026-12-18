@@ -13,7 +13,7 @@ from ds3modmanager.core import _fs, saves
 from ds3modmanager.core.config import AppPaths, Settings, load_settings
 from ds3modmanager.core.saves import GameRunningError, SaveError, SaveManager
 
-STEAM = "76561198000000001"
+STEAM = "01100001025e4c01"  # DS3 names the folder after the SteamID64 in hexadecimal (made-up account)
 V0 = b"VANILLA-CHARACTER-LV10|" * 400
 V1 = b"VANILLA-CHARACTER-LV35|" * 410  # vanilla after some play
 M0 = b"MODDED-CHARACTER-LV80|" * 390
@@ -94,6 +94,18 @@ def test_live_dir_raises_when_no_steam_folder(paths: AppPaths) -> None:
     mgr = SaveManager(paths, Settings())
     with pytest.raises(SaveError, match="save folder"):
         mgr.live_dir()
+
+
+def test_live_dir_says_so_when_the_save_folder_has_no_account_folder(paths: AppPaths) -> None:
+    (paths.ds3_save_root / "unmodded").mkdir(parents=True)
+    with pytest.raises(SaveError, match="no Steam account folder.*create a character"):
+        SaveManager(paths, Settings()).live_dir()
+
+
+def test_live_dir_blames_the_override_when_its_folder_is_missing(env: Env) -> None:
+    env.settings.steam_id = "76561198000000042"
+    with pytest.raises(SaveError, match="override.*76561198000000042"):
+        env.mgr.live_dir()
 
 
 def test_find_live_save_returns_only_sl2_and_ignores_bak(env: Env) -> None:
