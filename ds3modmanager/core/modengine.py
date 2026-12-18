@@ -20,6 +20,7 @@ from typing import Callable
 from ._fs import atomic_write_text
 from .config import AppPaths, Settings
 from .profiles import Profile
+from .saves import VANILLA_SLOT
 
 GAME_TYPE = "ds3"  # ME2 "-t" id; confirm against the user's installed launchmod_darksouls3.bat
 CONFIG_FILENAME = "config_darksouls3.toml"
@@ -100,8 +101,31 @@ def build_launch_command(launcher: Path, config: Path, game_exe: Path | None = N
     return cmd
 
 
+SAVE_RULE_MESSAGE = (
+    f"Modded profiles must use a modded save slot. Pick a slot other than '{VANILLA_SLOT}' in the profile."
+)
+
+
+def save_rule_problem(profile: Profile) -> str | None:
+    """Why ``profile`` may not launch under the save rule (:data:`SAVE_RULE_MESSAGE`), or None if it may.
+
+    A profile with any mods must name a save slot, and that slot must not be the vanilla one
+    (compared case-insensitively, as slot folders are), so modded play never lands in the online save.
+    A profile without mods is unaffected.
+    """
+    if not profile.mod_folders:
+        return None
+    slot = (profile.save_slot or "").strip()
+    if not slot or slot.casefold() == VANILLA_SLOT.casefold():
+        return SAVE_RULE_MESSAGE
+    return None
+
+
 def prepare_launch(profile: Profile, settings: Settings, paths: AppPaths) -> LaunchPlan:
-    """Validate everything, then write the generated config. Nothing is written if validation fails."""
+    """Validate everything, then write the generated config. Nothing is written if validation fails.
+
+    Enforces the save rule (:func:`save_rule_problem`): a profile with mods needs a non-vanilla save slot.
+    """
     if not settings.me2_launcher_path:
         raise ModEngineError("The Mod Engine 2 launcher path is not set. Set it in the Settings tab.")
     launcher = Path(settings.me2_launcher_path)
@@ -110,6 +134,9 @@ def prepare_launch(profile: Profile, settings: Settings, paths: AppPaths) -> Lau
     missing = profile.missing_folders()
     if missing:
         raise ModEngineError("These mod folders do not exist: " + "; ".join(missing))
+    problem = save_rule_problem(profile)
+    if problem is not None:
+        raise ModEngineError(problem)
     game_exe: Path | None = None
     if settings.game_path:
         game_exe = Path(settings.game_path) / GAME_EXE_NAME

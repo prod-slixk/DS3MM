@@ -62,6 +62,7 @@ CELL_PADDING = 28
 NO_PREVIEW = "No preview"
 LOADING = "Loading…"
 ATTRIBUTION = "Mod data from Nexus Mods. Downloads happen on nexusmods.com."
+INSTALL_HINT = "To install: open the mod on Nexus → Files → 'Mod Manager Download'."
 SEARCH_PLACEHOLDER = "Search Dark Souls III mods on Nexus"
 _ERROR_STYLE = "color: #b3261e;"
 _SORT_ORDERS = tuple(SortOrder)
@@ -268,6 +269,8 @@ class ExploreTab(QWidget):
         self.summary_label = _plain_label()
         self.summary_label.setAlignment(Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft)
         self.open_btn = QPushButton("Open on Nexus")
+        self.install_hint_label = _plain_label(INSTALL_HINT)
+        self.install_hint_label.setForegroundRole(QPalette.ColorRole.PlaceholderText)
         details = QWidget()
         column = QVBoxLayout(details)
         column.addWidget(self.thumbnail_label, 0, Qt.AlignmentFlag.AlignHCenter)
@@ -282,6 +285,7 @@ class ExploreTab(QWidget):
         ):
             column.addWidget(label)
         column.addWidget(self.open_btn, 0, Qt.AlignmentFlag.AlignLeft)
+        column.addWidget(self.install_hint_label)
         column.addStretch(1)
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)

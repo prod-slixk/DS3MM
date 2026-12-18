@@ -18,6 +18,7 @@ from PySide6.QtWidgets import QApplication  # noqa: E402
 from ds3modmanager.context import AppContext  # noqa: E402
 from ds3modmanager.core import saves as saves_core  # noqa: E402
 from ds3modmanager.core.config import AppPaths, load_settings, save_settings  # noqa: E402
+from ds3modmanager.core.modengine import SAVE_RULE_MESSAGE  # noqa: E402
 from ds3modmanager.core.profiles import Profile, ProfileStore  # noqa: E402
 from ds3modmanager.core.saves import SaveManager  # noqa: E402
 from ds3modmanager.ui import dialogs, profiles_tab  # noqa: E402
@@ -293,7 +294,7 @@ def test_launch_does_not_start_the_game_when_the_save_switch_fails(env: Env) -> 
 
 
 def test_launch_without_a_save_slot_leaves_saves_alone(env: Env) -> None:
-    make_profile(env, save_slot=None)
+    make_profile(env, save_slot=None, mod_folders=[])  # the save rule only lets a profile WITHOUT mods skip the slot
     env.live.write_bytes(V1)
     tab = ProfilesTab(env.ctx)
     select_profile(tab, "Modded")
@@ -334,11 +335,51 @@ def test_launch_is_refused_before_any_confirmation_when_the_launcher_is_not_set(
 
 
 def test_launch_warns_about_online_profiles_with_mods(env: Env) -> None:
-    make_profile(env, offline=False, save_slot=None)
+    env.seed()
+    make_profile(env, offline=False)  # a modded profile needs a non-vanilla slot (save rule)
     tab = ProfilesTab(env.ctx)
     select_profile(tab, "Modded")
     tab.launch_btn.click()
     assert "soft-ban" in env.confirms[0]
+
+
+@pytest.mark.parametrize("slot", [None, "vanilla", "Vanilla"])
+def test_launch_of_a_modded_profile_without_a_modded_slot_is_refused_before_anything_happens(env: Env, slot) -> None:
+    env.seed()
+    env.live.write_bytes(V1)
+    make_profile(env, save_slot=slot)
+    tab = ProfilesTab(env.ctx)
+    select_profile(tab, "Modded")
+    tab.launch_btn.click()
+    assert env.confirms == []
+    assert env.started == []
+    assert env.live.read_bytes() == V1
+    assert env.errors == [("Cannot launch", SAVE_RULE_MESSAGE)]
+    assert not (env.ctx.paths.data_dir / "generated").exists()
+
+
+@pytest.mark.parametrize("slot", [None, "vanilla", "Vanilla"])
+def test_selecting_a_modded_profile_without_a_modded_slot_shows_the_save_rule(env: Env, slot) -> None:
+    make_profile(env, save_slot=slot)
+    tab = ProfilesTab(env.ctx)
+    select_profile(tab, "Modded")
+    assert not tab.rule_label.isHidden()
+    assert tab.rule_label.text() == f"⚠ {SAVE_RULE_MESSAGE}"
+    assert tab.rule_label.textFormat().name == "PlainText"
+
+
+def test_the_save_rule_warning_goes_away_for_profiles_that_follow_it(env: Env) -> None:
+    make_profile(env, name="Bad", save_slot=None)
+    make_profile(env, name="Good", save_slot="modded")
+    make_profile(env, name="NoMods", save_slot=None, mod_folders=[])
+    tab = ProfilesTab(env.ctx)
+    for name, hidden in [("Bad", False), ("Good", True), ("Bad", False), ("NoMods", True), ("Bad", False)]:
+        select_profile(tab, name)
+        assert tab.rule_label.isHidden() is hidden and bool(tab.rule_label.text()) is not hidden
+    for name in ("Bad", "Good", "NoMods"):
+        env.ctx.profiles.delete(name)
+    tab.refresh()
+    assert tab.list.count() == 0 and tab.rule_label.isHidden()
 
 
 def test_list_marks_active_profile_and_missing_folders(env: Env, tmp_path: Path) -> None:

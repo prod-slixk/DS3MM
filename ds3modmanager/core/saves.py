@@ -31,7 +31,9 @@ from typing import Callable, Iterator
 from . import _fs
 from .config import AppPaths, ConfigError, Settings, detect_steam_id, read_live_slot, save_settings
 
-RESERVED_SLOTS = ("vanilla", "modded")
+VANILLA_SLOT = "vanilla"  # the online-safe save; seed_slots() records it as the live slot
+MODDED_SLOT = "modded"
+RESERVED_SLOTS = (VANILLA_SLOT, MODDED_SLOT)
 GAME_PROCESS = "DarkSoulsIII.exe"
 PREFERRED_SAVE_NAME = "DS30000.sl2"
 
@@ -234,7 +236,7 @@ class SaveManager:
             with self._io(f"seeding slot {name!r}"):
                 _fs.copy_atomic(live, self.paths.slots_dir / name / live.name)
         if self.settings.live_slot is None:
-            self.settings.live_slot = "vanilla"
+            self.settings.live_slot = VANILLA_SLOT
             self._persist("Slots were seeded")
         return missing
 

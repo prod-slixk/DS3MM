@@ -1,9 +1,12 @@
-"""Read-only client for the public Nexus Mods GraphQL API: Dark Souls III mod listings.
+"""Nexus Mods API clients: public GraphQL listings, and the v1 account API used for downloads.
 
-Pure Python (no Qt), ``urllib`` only, no API key. Requests are made only when the caller asks,
-one page at a time; nothing is cached, polled or prefetched here. User text travels only in the
-GraphQL ``variables``, never in the query document. Responses are read with a size cap and parsed
-defensively: every failure the user could hit becomes a :class:`NexusError` with a friendly message.
+Pure Python (no Qt), ``urllib`` only. :class:`NexusClient` reads public Dark Souls III mod listings
+without an API key: requests are made only when the caller asks, one page at a time; nothing is
+cached, polled or prefetched here. User text travels only in the GraphQL ``variables``, never in the
+query document. :class:`NexusAccountClient` uses the user's personal API key (``apikey`` header) to
+check the account and turn an ``nxm://`` link into CDN download URLs; the key never appears in a
+message, ``repr`` or exception. Responses are read with a size cap and parsed defensively: every
+failure the user could hit becomes a :class:`NexusError` with a friendly message.
 """
 from __future__ import annotations
 
@@ -17,12 +20,17 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from enum import Enum
-from typing import Any
-from urllib.parse import urlsplit
+from typing import TYPE_CHECKING, Any
+from urllib.parse import quote, urlencode, urlsplit, urlunsplit
 
 from .. import __version__
 
+if TYPE_CHECKING:
+    from .nxm import NxmLink
+
 GRAPHQL_URL = "https://api.nexusmods.com/v2/graphql"
+API_V1_URL = "https://api.nexusmods.com/v1"
+DOWNLOAD_HOST_SUFFIXES = ("nexusmods.com", "nexus-cdn.com")
 GAME_DOMAIN = "darksouls3"
 MOD_PAGE_URL_PREFIX = f"https://www.nexusmods.com/{GAME_DOMAIN}/mods/"
 APP_NAME = "DS3ModManager"
@@ -38,6 +46,9 @@ MAX_URL_LENGTH = 2048
 _MAX_LINE_LENGTH = 300  # names, authors, versions, categories
 _MAX_SUMMARY_LENGTH = 2000
 _READ_CHUNK = 64 * 1024
+
+MAX_V1_RESPONSE_BYTES = 1024 * 1024
+MAX_API_KEY_LENGTH = 1024
 
 NO_CONNECTION_MESSAGE = "Couldn't reach Nexus Mods. Check your internet connection."
 TIMEOUT_MESSAGE = "Nexus Mods took too long to respond. Please try again."
@@ -461,3 +472,349 @@ class NexusClient:
                     close()
                 except Exception:  # closing a broken connection must not hide the real outcome
                     pass
+
+
+# ===== v1 account API (personal API key): account check, file info, download links =====
+
+EXPIRED_LINK_MESSAGE = "This download link has expired. Click 'Mod Manager Download' on Nexus again."
+BAD_KEY_MESSAGE = "Nexus Mods did not accept your API key. Check the personal API key in Settings."
+_RL_HEADERS = {
+    "hourly_limit": "X-RL-Hourly-Limit",
+    "hourly_remaining": "X-RL-Hourly-Remaining",
+    "hourly_reset": "X-RL-Hourly-Reset",
+    "daily_limit": "X-RL-Daily-Limit",
+    "daily_remaining": "X-RL-Daily-Remaining",
+    "daily_reset": "X-RL-Daily-Reset",
+}
+
+
+@dataclass(frozen=True)
+class RateLimit:
+    """The ``X-RL-*`` headers of a v1 response. Counts are ints; resets are the server's text (a date)."""
+
+    hourly_limit: int | None = None
+    hourly_remaining: int | None = None
+    hourly_reset: str | None = None
+    daily_limit: int | None = None
+    daily_remaining: int | None = None
+    daily_reset: str | None = None
+
+    @property
+    def is_empty(self) -> bool:
+        return all(getattr(self, name) is None for name in _RL_HEADERS)
+
+
+def parse_rate_limit(headers: object) -> RateLimit | None:
+    """Read the ``X-RL-*`` headers from a mapping or ``email.message.Message``; None if there are none."""
+    get = getattr(headers, "get", None)
+    if not callable(get):
+        return None
+    values: dict[str, Any] = {}
+    for attr, header in _RL_HEADERS.items():
+        raw = get(header)
+        if raw is None:
+            raw = get(header.lower())
+        if attr.endswith("_reset"):
+            values[attr] = _clean_line(raw, 64) or None
+        else:
+            number = _as_int(raw.strip() if isinstance(raw, str) else raw)
+            values[attr] = number if number is not None and number >= 0 else None
+    limit = RateLimit(**values)
+    return None if limit.is_empty else limit
+
+
+class NexusApiError(NexusError):
+    """A v1 request was refused; ``status`` is the HTTP code (None for network errors)."""
+
+    def __init__(self, message: str, *, status: int | None = None, rate_limit: RateLimit | None = None) -> None:
+        super().__init__(message)
+        self.status = status
+        self.rate_limit = rate_limit
+
+
+@dataclass(frozen=True)
+class NexusAccount:
+    """Who the API key belongs to. Nothing else from the validate response (e-mail, the key) is kept."""
+
+    user_id: int
+    name: str
+    is_premium: bool
+
+
+@dataclass(frozen=True)
+class NexusFileInfo:
+    """One mod file. ``size_bytes`` is advisory (Nexus has used several units over time); None if unknown."""
+
+    file_id: int
+    name: str
+    version: str
+    file_name: str
+    size_bytes: int | None
+    category: str
+
+
+@dataclass(frozen=True)
+class NexusModInfo:
+    mod_id: int
+    name: str
+    version: str
+
+
+def is_allowed_download_url(url: object) -> bool:
+    """True only for ``https`` on the default port to ``nexusmods.com`` / ``nexus-cdn.com`` or a subdomain.
+
+    No userinfo, no backslashes or control characters, ASCII host. Spaces and other unsafe characters
+    in the path are tolerated here (Nexus file names contain spaces); :func:`normalize_download_url`
+    percent-encodes them before the request.
+    """
+    if not isinstance(url, str) or not 0 < len(url) <= MAX_URL_LENGTH:
+        return False
+    if any(unicodedata.category(ch) == "Cc" or ch == "\\" for ch in url):
+        return False
+    try:
+        parts = urlsplit(url)
+        port = parts.port
+    except ValueError:
+        return False
+    if parts.scheme != "https" or "@" in parts.netloc or port not in (None, 443):
+        return False
+    host = (parts.hostname or "").rstrip(".")
+    if not host.isascii() or not host:
+        return False
+    return any(host == suffix or host.endswith("." + suffix) for suffix in DOWNLOAD_HOST_SUFFIXES)
+
+
+def download_url_host(url: object) -> str:
+    """The host part of a URL for messages (cleaned, never empty)."""
+    try:
+        host = urlsplit(url).hostname if isinstance(url, str) else None
+    except ValueError:
+        host = None
+    return _clean_line(host or "", 120) or "an unknown host"
+
+
+def normalize_download_url(url: str) -> str:
+    """Percent-encode spaces and non-ASCII in the path and query so ``http.client`` accepts the URL."""
+    parts = urlsplit(url)
+    path = quote(parts.path, safe="/%:@!$&'()*+,;=~-._")
+    query = quote(parts.query, safe="=&%:@!$'()*+,;/?~-._")
+    return urlunsplit((parts.scheme, parts.netloc, path, query, ""))
+
+
+def _check_id(value: object, what: str) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+        raise ValueError(f"Invalid Nexus {what}: {value!r}")
+    return value
+
+
+def _parse_size_bytes(payload: Mapping) -> int | None:
+    """``size_in_bytes``, else ``size_kb`` * 1024, else ``size`` taken as KB. None if none is usable."""
+    in_bytes = _as_int(payload.get("size_in_bytes"))
+    if in_bytes is not None and in_bytes > 0:
+        return in_bytes
+    for key in ("size_kb", "size"):
+        kb = _as_int(payload.get(key))
+        if kb is not None and kb > 0:
+            return kb * 1024
+    return None
+
+
+class NexusAccountClient:
+    """The Nexus Mods v1 API with the user's personal API key. Thread-safe (no mutable state).
+
+    ``transport`` is the same callable as for :class:`NexusClient` (default :func:`urllib_transport`,
+    which only follows redirects to ``https://*.nexusmods.com``). The key is sent only to
+    ``api.nexusmods.com`` and is never put in a message, ``repr`` or exception.
+    """
+
+    def __init__(self, api_key: str, transport: Transport | None = None, *, timeout: float = TIMEOUT_SECONDS) -> None:
+        if (
+            not isinstance(api_key, str)
+            or not 0 < len(api_key) <= MAX_API_KEY_LENGTH
+            or not api_key.isascii()
+            or any(not ch.isprintable() or ch.isspace() for ch in api_key)
+        ):
+            raise NexusApiError("The Nexus API key in Settings is not valid. Copy it again from your Nexus Mods account.")
+        self.__api_key = api_key
+        self._transport = transport if transport is not None else urllib_transport
+        self._timeout = timeout
+
+    def __repr__(self) -> str:
+        return "NexusAccountClient(api_key=<hidden>)"
+
+    def __reduce__(self):  # never pickle the key into a cache or crash dump
+        raise TypeError("NexusAccountClient cannot be pickled")
+
+    # ----- endpoints -----
+
+    def validate_key(self) -> NexusAccount:
+        """``GET users/validate.json``: whose key this is."""
+        payload = self._get_json("users/validate.json", {
+            404: "Nexus Mods could not check your API key right now. Please try again later.",
+        })
+        if not isinstance(payload, Mapping):
+            raise NexusApiError(BAD_RESPONSE_MESSAGE)
+        user_id = _as_int(payload.get("user_id"))
+        if user_id is None or user_id <= 0:
+            raise NexusApiError(BAD_RESPONSE_MESSAGE)
+        premium = payload.get("is_premium")
+        if not isinstance(premium, bool):
+            premium = payload.get("is_premium?")
+        return NexusAccount(user_id=user_id, name=_clean_line(payload.get("name")), is_premium=premium is True)
+
+    def mod_info(self, mod_id: int) -> NexusModInfo:
+        """``GET games/darksouls3/mods/{mod_id}.json``: the mod's name and version."""
+        mod_id = _check_id(mod_id, "mod id")
+        payload = self._get_json(f"games/{GAME_DOMAIN}/mods/{mod_id}.json", {
+            404: "Nexus Mods could not find this mod. It may have been removed or hidden.",
+        })
+        if not isinstance(payload, Mapping):
+            raise NexusApiError(BAD_RESPONSE_MESSAGE)
+        return NexusModInfo(mod_id=mod_id, name=_clean_line(payload.get("name")), version=_clean_line(payload.get("version")))
+
+    def file_info(self, mod_id: int, file_id: int) -> NexusFileInfo:
+        """``GET games/darksouls3/mods/{mod_id}/files/{file_id}.json``."""
+        mod_id, file_id = _check_id(mod_id, "mod id"), _check_id(file_id, "file id")
+        payload = self._get_json(f"games/{GAME_DOMAIN}/mods/{mod_id}/files/{file_id}.json", {
+            404: "Nexus Mods could not find this mod file. It may have been removed or hidden.",
+        })
+        if not isinstance(payload, Mapping):
+            raise NexusApiError(BAD_RESPONSE_MESSAGE)
+        reported = _as_int(payload.get("file_id"))
+        if reported is not None and reported != file_id:
+            raise NexusApiError(BAD_RESPONSE_MESSAGE)
+        return NexusFileInfo(
+            file_id=file_id,
+            name=_clean_line(payload.get("name")),
+            version=_clean_line(payload.get("version")) or _clean_line(payload.get("mod_version")),
+            file_name=_clean_line(payload.get("file_name")),
+            size_bytes=_parse_size_bytes(payload),
+            category=_clean_line(payload.get("category_name")),
+        )
+
+    def download_urls(self, link: "NxmLink") -> list[str]:
+        """``GET .../files/{file_id}/download_link.json?key=..&expires=..``: allowed CDN URLs, preferred first.
+
+        URLs on hosts outside :data:`DOWNLOAD_HOST_SUFFIXES` (or not https) are dropped; if none is
+        left the error names the refused host.
+        """
+        if not link.is_ds3:
+            raise NexusApiError(f"This link is for the game {link.game!r}, not Dark Souls III.")
+        mod_id, file_id = _check_id(link.mod_id, "mod id"), _check_id(link.file_id, "file id")
+        query = urlencode({"key": link.key, "expires": str(link.expires)})
+        payload = self._get_json(f"games/{GAME_DOMAIN}/mods/{mod_id}/files/{file_id}/download_link.json?{query}", {
+            400: "Nexus Mods did not accept this download link (it may belong to another account or file). "
+                 "Click 'Mod Manager Download' on Nexus again.",
+            403: "Nexus Mods refused the download. Free accounts must start each download with the "
+                 "'Mod Manager Download' button on the mod's Files tab.",
+            404: "Nexus Mods could not find this mod file. It may have been removed or hidden.",
+            410: EXPIRED_LINK_MESSAGE,
+        })
+        if not isinstance(payload, list):
+            raise NexusApiError(BAD_RESPONSE_MESSAGE)
+        allowed: list[str] = []
+        refused: list[str] = []
+        for entry in payload[:20]:
+            uri = entry.get("URI") if isinstance(entry, Mapping) else None
+            if not isinstance(uri, str):
+                continue
+            if is_allowed_download_url(uri):
+                allowed.append(normalize_download_url(uri))
+            else:
+                refused.append(download_url_host(uri))
+        if allowed:
+            return allowed
+        if refused:
+            raise NexusApiError(
+                f"Nexus Mods offered the download only from an untrusted host ({refused[0]}), so nothing was downloaded."
+            )
+        raise NexusApiError("Nexus Mods did not offer any download location for this file.")
+
+    # ----- transport -----
+
+    def _headers(self) -> dict[str, str]:
+        return {
+            "Accept": "application/json",
+            "User-Agent": USER_AGENT,
+            "Application-Name": APP_NAME,
+            "Application-Version": __version__,
+            "apikey": self.__api_key,
+        }
+
+    def _get_json(self, path: str, overrides: Mapping[int, str]) -> Any:
+        """GET ``API_V1_URL/path`` and decode JSON. Exceptions are raised ``from None`` so no request
+        detail (headers, the nxm key in the URL) can travel with them."""
+        request = urllib.request.Request(f"{API_V1_URL}/{path}", headers=self._headers(), method="GET")
+        error: NexusApiError | None = None
+        try:
+            response = self._transport(request, self._timeout)
+        except urllib.error.HTTPError as exc:
+            error = NexusApiError(_v1_status_message(exc.code, overrides, exc.headers), status=exc.code,
+                                  rate_limit=parse_rate_limit(exc.headers))
+            _close_quietly(exc)
+        except urllib.error.URLError as exc:
+            error = NexusApiError(_connection_message(exc.reason))
+        except TimeoutError:
+            error = NexusApiError(TIMEOUT_MESSAGE)
+        except NexusError as exc:  # e.g. a refused redirect from the transport
+            error = NexusApiError(str(exc))
+        except (OSError, http.client.HTTPException, ValueError):
+            error = NexusApiError(NO_CONNECTION_MESSAGE)
+        if error is not None:
+            raise error from None
+        try:
+            status = getattr(response, "status", None)
+            headers = getattr(response, "headers", None)
+            if isinstance(status, int) and not 200 <= status <= 299:
+                error = NexusApiError(_v1_status_message(status, overrides, headers), status=status,
+                                      rate_limit=parse_rate_limit(headers))
+            else:
+                raw = _read_limited(response, MAX_V1_RESPONSE_BYTES, "Nexus Mods sent more data than expected, so it was ignored.")
+        except NexusError as exc:
+            error = NexusApiError(str(exc))
+        except TimeoutError:
+            error = NexusApiError(TIMEOUT_MESSAGE)
+        except (OSError, http.client.HTTPException, ValueError):
+            error = NexusApiError("The connection to Nexus Mods was interrupted. Please try again.")
+        finally:
+            _close_quietly(response)
+        if error is not None:
+            raise error from None
+        try:
+            return json.loads(raw)
+        except (ValueError, RecursionError):
+            pass
+        raise NexusApiError("Nexus Mods sent a response that couldn't be read. Please try again later.")
+
+
+def _close_quietly(obj: object) -> None:
+    close = getattr(obj, "close", None)
+    if callable(close):
+        try:
+            close()
+        except Exception:  # closing a broken connection must not hide the real outcome
+            pass
+
+
+def _v1_status_message(code: int, overrides: Mapping[int, str], headers: object = None) -> str:
+    if code in overrides:
+        return overrides[code]
+    if code == 401:
+        return BAD_KEY_MESSAGE
+    if code == 403:
+        return "Nexus Mods refused the request (HTTP 403). Check the API key in Settings."
+    if code == 404:
+        return "Nexus Mods could not find what was asked for (HTTP 404)."
+    if code == 410:
+        return EXPIRED_LINK_MESSAGE
+    if code == 429:
+        limit = parse_rate_limit(headers)
+        when = ""
+        if limit is not None:
+            if limit.daily_remaining == 0 and limit.hourly_remaining != 0:
+                reset = limit.daily_reset or limit.hourly_reset
+            else:
+                reset = limit.hourly_reset or limit.daily_reset
+            when = f" The limit resets at {reset}." if reset else ""
+        return f"Nexus Mods is rate limiting your account (too many API requests).{when} Please try again later."
+    return _status_message(code)

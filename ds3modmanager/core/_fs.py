@@ -5,12 +5,116 @@ import hashlib
 import os
 import re
 import shutil
+import stat
 import tempfile
+import unicodedata
 from pathlib import Path
 
 
 _NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9 _.\-]{0,47}")
 _WINDOWS_DEVICE_NAMES = {"con", "prn", "aux", "nul", *(f"com{i}" for i in range(1, 10)), *(f"lpt{i}" for i in range(1, 10))}
+# Also reserved by Windows: the superscript-digit COM/LPT ports and the console pseudo-files.
+_EXTRA_DEVICE_NAMES = {"com\u00b9", "com\u00b2", "com\u00b3", "lpt\u00b9", "lpt\u00b2", "lpt\u00b3", "conin$", "conout$"}
+WINDOWS_INVALID_CHARS = frozenset('<>:"/\\|?*')
+
+
+def is_reserved_device_name(component: str) -> bool:
+    """True for ``CON``, ``nul.txt``, ``COM1.tar.gz``, ``lpt\u00b9`` ... (any extension, any case)."""
+    stem = component.split(".")[0].rstrip(" ").casefold()
+    return stem in _WINDOWS_DEVICE_NAMES or stem in _EXTRA_DEVICE_NAMES
+
+
+def windows_component_problem(component: str) -> str | None:
+    """Why ``component`` is not a safe single Windows path component, or None if it is.
+
+    Refuses empty names, ``.``/``..``, control characters, ``<>:"/\\|?*``, trailing dots or spaces,
+    reserved device names and components longer than 255 characters.
+    """
+    if component in ("", ".", ".."):
+        return "an empty or relative path component"
+    if len(component) > 255:
+        return "a name longer than 255 characters"
+    if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in component):
+        return "a control character"
+    bad = sorted(set(component) & WINDOWS_INVALID_CHARS)
+    if bad:
+        return f"the character {bad[0]!r}"
+    if component.endswith((".", " ")):
+        return "a name ending in a dot or space"
+    if is_reserved_device_name(component):
+        return f"the reserved Windows name {component.split('.')[0]!r}"
+    return None
+
+
+def sanitize_component(text: str, *, fallback: str = "file", max_length: int = 100) -> str:
+    """Turn arbitrary text (e.g. a name from Nexus) into one safe Windows file or folder name.
+
+    Whitespace runs (tabs and line breaks included) become one space, other invalid and control
+    characters become ``_``, leading/trailing dots and spaces are stripped, reserved device names
+    get a ``_`` prefix and the result is cut to ``max_length``. Never returns an empty string.
+    """
+    text = unicodedata.normalize("NFC", text if isinstance(text, str) else "")
+    text = " ".join(text.split())  # tabs and line breaks read as spaces in a display name
+    cleaned = "".join("_" if (ch in WINDOWS_INVALID_CHARS or ord(ch) < 0x20 or ord(ch) == 0x7F) else ch for ch in text)
+    cleaned = cleaned[:max_length].strip(" .")
+    if not cleaned:
+        cleaned = fallback
+    if is_reserved_device_name(cleaned):
+        cleaned = ("_" + cleaned)[:max_length].rstrip(" .")
+    return cleaned
+
+
+def is_link_like(st: os.stat_result) -> bool:
+    """True for a symlink or any Windows reparse point (junctions included): never follow or recurse into it."""
+    attrs = getattr(st, "st_file_attributes", 0)
+    return stat.S_ISLNK(st.st_mode) or bool(attrs & stat.FILE_ATTRIBUTE_REPARSE_POINT)
+
+
+def _is_dir_attr(st: os.stat_result) -> bool:
+    attrs = getattr(st, "st_file_attributes", 0)
+    return bool(attrs & stat.FILE_ATTRIBUTE_DIRECTORY) if attrs else stat.S_ISDIR(st.st_mode)
+
+
+def _remove_entry(path: str, st: os.stat_result) -> None:
+    """Remove one non-directory entry or link. A read-only file is made writable first (Windows)."""
+    if is_link_like(st) and _is_dir_attr(st):
+        os.rmdir(path)  # a junction or directory symlink: removes the link, never the target
+        return
+    try:
+        os.unlink(path)
+    except PermissionError:
+        os.chmod(path, stat.S_IWRITE)
+        os.unlink(path)
+
+
+def remove_tree_no_follow(path: Path) -> None:
+    """Delete ``path`` and everything below it without ever following a symlink or junction.
+
+    Links (and any other reparse point) are removed themselves; their targets are never touched.
+    Iterative, so deep trees cannot exhaust the recursion limit. A missing ``path`` is not an error.
+    """
+    try:
+        top = os.lstat(path)
+    except FileNotFoundError:
+        return
+    if is_link_like(top) or not stat.S_ISDIR(top.st_mode):
+        _remove_entry(str(path), top)
+        return
+    stack: list[tuple[str, bool]] = [(str(path), False)]
+    while stack:
+        current, expanded = stack.pop()
+        if expanded:
+            os.rmdir(current)
+            continue
+        stack.append((current, True))
+        with os.scandir(current) as entries:
+            children = [entry.path for entry in entries]
+        for child in children:
+            st = os.lstat(child)
+            if is_link_like(st) or not stat.S_ISDIR(st.st_mode):
+                _remove_entry(child, st)
+            else:
+                stack.append((child, False))
 
 
 def is_safe_name(name: object) -> bool:

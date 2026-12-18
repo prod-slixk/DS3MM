@@ -181,20 +181,23 @@ def test_main_window_construction_makes_no_request_and_the_tab_loads_once(ctx: A
     monkeypatch.setattr(explore_tab, "NexusClient", lambda *a, **k: client)
     win = MainWindow(ctx)
     assert client.searches == []
-    win.tabs.setCurrentIndex(3)
+    explore = win.tabs.indexOf(win.explore_tab)
+    win.tabs.setCurrentIndex(explore)
     assert len(client.searches) == 1
     win.tabs.setCurrentIndex(0)
-    win.tabs.setCurrentIndex(3)
+    win.tabs.setCurrentIndex(explore)
     assert len(client.searches) == 1
 
 
-def test_main_window_adds_explore_nexus_last_and_keeps_existing_indexes(ctx: AppContext) -> None:
+def test_main_window_tab_order(ctx: AppContext) -> None:
+    """Downloads added a Mods tab; the order is now Profiles, Mods, Explore Nexus, Saves, Settings."""
     win = MainWindow(ctx)
-    assert [win.tabs.tabText(i) for i in range(win.tabs.count())] == ["Profiles", "Saves", "Settings", "Explore Nexus"]
-    assert win.tabs.widget(0) is win.profiles_tab
-    assert win.tabs.widget(1) is win.saves_tab
-    assert win.tabs.widget(2) is win.settings_tab
-    assert win.tabs.widget(3) is win.explore_tab
+    assert [win.tabs.tabText(i) for i in range(win.tabs.count())] == [
+        "Profiles", "Mods", "Explore Nexus", "Saves", "Settings"
+    ]
+    assert [win.tabs.widget(i) for i in range(win.tabs.count())] == [
+        win.profiles_tab, win.mods_tab, win.explore_tab, win.saves_tab, win.settings_tab
+    ]
 
 
 def test_explore_status_reaches_the_status_bar(ctx: AppContext) -> None:

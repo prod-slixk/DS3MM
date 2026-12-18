@@ -61,6 +61,15 @@ class AppPaths:
         return self.data_dir / "backups"
 
     @property
+    def default_mods_dir(self) -> Path:
+        """Where downloaded mods are installed unless the user picks another folder."""
+        return self.data_dir / "mods"
+
+    @property
+    def generated_dir(self) -> Path:
+        return self.data_dir / "generated"
+
+    @property
     def ds3_save_root(self) -> Path:
         """``%APPDATA%\\DarkSoulsIII`` — holds one ``<SteamID64>`` folder per account."""
         return self.appdata / DS3_SAVE_DIR_NAME
@@ -74,9 +83,15 @@ class Settings:
     steam_id: str | None = None  # user override; None means auto-detect
     live_slot: str | None = None  # name of the slot currently in the live save file
     active_profile: str | None = None  # profile the Launch button uses
+    mods_dir: str | None = None  # mod library override; None means <data_dir>/mods
+    nexus_api_key_protected: str | None = None  # DPAPI blob (base64) from core.secrets, never the key itself
+    nxm_previous_handler: str | None = None  # JSON from core.nxm.dump_previous_handler; None = not registered
 
     def effective_backup_dir(self, paths: AppPaths) -> Path:
         return Path(self.backup_dir) if self.backup_dir else paths.default_backups_dir
+
+    def effective_mods_dir(self, paths: AppPaths) -> Path:
+        return Path(self.mods_dir) if self.mods_dir else paths.default_mods_dir
 
 
 def _norm(path: str | Path) -> str:
@@ -87,27 +102,73 @@ def _within(child: str, parent: str) -> bool:
     return child == parent or child.startswith(parent.rstrip(os.sep) + os.sep)
 
 
-def validate_backup_dir(paths: AppPaths, value: str) -> Path:
+def _absolute_text(value: str | None, what: str) -> str:
+    text = (value or "").strip()
+    if not text or not (PureWindowsPath(text).is_absolute() or PurePosixPath(text).is_absolute()):
+        raise ConfigError(f"The {what} must be an absolute path (got {value!r}).")
+    return text
+
+
+def _check_overlap(candidate: str, what: str, off_limits: Mapping[str, str]) -> None:
+    for label, zone in off_limits.items():
+        if _within(candidate, zone) or _within(zone, candidate):
+            raise ConfigError(f"The {what} may not overlap {label} ({zone}): it is inside, equal to or contains it.")
+
+
+def game_install_dirs(game_path: str | None) -> list[Path]:
+    """The DS3 install folders to keep clear of: ``game_path`` and, if it is a ``Game`` folder, its parent."""
+    if not game_path or not game_path.strip():
+        return []
+    game = Path(game_path.strip())
+    dirs = [game]
+    if game.name.casefold() == "game" and game.parent != game:
+        dirs.append(game.parent)  # the "DARK SOULS III" folder
+    return dirs
+
+
+def validate_backup_dir(paths: AppPaths, value: str, settings: Settings | None = None) -> Path:
     """The backup folder must be absolute and must not overlap the save folder or the app's own data.
 
     A backup folder that is, contains or sits inside the live save folder or a slot folder would let
     backups be mistaken for saves (and overwritten). The default ``<data_dir>/backups`` and other
     subfolders of the data dir are fine. (The data dir itself and its ancestors are rejected too:
-    they contain the slots, profiles and save folders checked below.)
+    they contain the slots, profiles and save folders checked below.) It must not overlap the mod
+    library either: ``settings``' effective mods dir, or the default one when ``settings`` is None.
     """
-    text = (value or "").strip()
-    if not text or not (PureWindowsPath(text).is_absolute() or PurePosixPath(text).is_absolute()):
-        raise ConfigError(f"The backup folder must be an absolute path (got {value!r}).")
+    text = _absolute_text(value, "backup folder")
+    mods_dir = settings.effective_mods_dir(paths) if settings is not None else paths.default_mods_dir
+    _check_overlap(_norm(text), "backup folder", {
+        "the Dark Souls III save folder": _norm(paths.ds3_save_root),
+        "the save slots folder": _norm(paths.slots_dir),
+        "the profiles folder": _norm(paths.profiles_dir),
+        "the generated config folder": _norm(paths.generated_dir),
+        "the mod library folder": _norm(mods_dir),
+    })
+    return Path(text)
+
+
+def validate_mods_dir(paths: AppPaths, settings: Settings, value: str) -> Path:
+    """The mod library must be absolute, not a drive root, and clear of saves, app data, backups and the game.
+
+    Downloads are extracted and installed under it, so it must not equal, sit inside or contain the
+    Dark Souls III save folder, the slots, profiles or generated folders, the default or effective
+    backup folder, or the game install folder (``game_path`` and the ``DARK SOULS III`` folder above it).
+    """
+    text = _absolute_text(value, "mod library folder")
     candidate = _norm(text)
+    if os.path.dirname(candidate) == candidate or PureWindowsPath(text).parent == PureWindowsPath(text):
+        raise ConfigError(f"The mod library folder may not be the root of a drive ({text}).")
     off_limits = {
         "the Dark Souls III save folder": _norm(paths.ds3_save_root),
         "the save slots folder": _norm(paths.slots_dir),
         "the profiles folder": _norm(paths.profiles_dir),
-        "the generated config folder": _norm(paths.data_dir / "generated"),
+        "the generated config folder": _norm(paths.generated_dir),
+        "the default backup folder": _norm(paths.default_backups_dir),
+        "the backup folder": _norm(settings.effective_backup_dir(paths)),
     }
-    for label, zone in off_limits.items():
-        if _within(candidate, zone) or _within(zone, candidate):
-            raise ConfigError(f"The backup folder may not overlap {label} ({zone}): it is inside, equal to or contains it.")
+    for game_dir in game_install_dirs(settings.game_path):
+        off_limits[f"the game folder {game_dir}"] = _norm(game_dir)
+    _check_overlap(candidate, "mod library folder", off_limits)
     return Path(text)
 
 
@@ -129,12 +190,22 @@ def load_settings(paths: AppPaths) -> Settings:
         return Settings()
     known = {fld.name for fld in fields(Settings)}
     clean = {k: v for k, v in raw.items() if k in known and (v is None or isinstance(v, str))}
+    # An unsafe value from a hand-edited file falls back to the default. The backup folder is checked
+    # against the default mod library first; the mod library is then checked against that backup folder.
+    mods_dir = clean.pop("mods_dir", None)
     if clean.get("backup_dir") is not None:
         try:
             validate_backup_dir(paths, clean["backup_dir"])
         except ConfigError:
-            clean["backup_dir"] = None  # an unsafe value from a hand-edited file falls back to the default
-    return Settings(**clean)
+            clean["backup_dir"] = None
+    settings = Settings(**clean)
+    if mods_dir is not None:
+        try:
+            validate_mods_dir(paths, settings, mods_dir)
+            settings.mods_dir = mods_dir
+        except ConfigError:
+            pass
+    return settings
 
 
 def read_live_slot(paths: AppPaths) -> str | None:

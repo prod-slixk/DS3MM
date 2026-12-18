@@ -110,7 +110,7 @@ def mod_dir(tmp_path: Path) -> Path:
 
 
 def test_prepare_launch_writes_generated_config_and_builds_command(paths: AppPaths, me2: Path, mod_dir: Path) -> None:
-    plan = prepare_launch(Profile(name="p", mod_folders=[str(mod_dir)]), Settings(me2_launcher_path=str(me2)), paths)
+    plan = prepare_launch(Profile(name="p", mod_folders=[str(mod_dir)], save_slot="modded"), Settings(me2_launcher_path=str(me2)), paths)
     assert plan.config_path == paths.data_dir / "generated" / CONFIG_FILENAME
     assert tomllib.loads(plan.config_path.read_text(encoding="utf-8"))["extension"]["mod_loader"]["mods"][0]["path"] == str(mod_dir)
     assert plan.command == [str(me2), "-t", "ds3", "-c", str(plan.config_path)]
@@ -121,7 +121,7 @@ def test_prepare_launch_writes_generated_config_and_builds_command(paths: AppPat
 def test_prepare_launch_never_touches_the_users_own_me2_config(paths: AppPaths, me2: Path, mod_dir: Path) -> None:
     theirs = me2.parent / CONFIG_FILENAME
     theirs.write_text("# my seamless coop setup\nexternal_dlls = ['x']\n")
-    prepare_launch(Profile(name="p", mod_folders=[str(mod_dir)]), Settings(me2_launcher_path=str(me2)), paths)
+    prepare_launch(Profile(name="p", mod_folders=[str(mod_dir)], save_slot="modded"), Settings(me2_launcher_path=str(me2)), paths)
     assert theirs.read_text() == "# my seamless coop setup\nexternal_dlls = ['x']\n"
 
 
@@ -158,7 +158,7 @@ def test_prepare_launch_rejects_a_game_folder_without_the_exe(paths: AppPaths, m
 
 
 def test_online_profile_with_mods_gets_a_soft_ban_warning(paths: AppPaths, me2: Path, mod_dir: Path) -> None:
-    plan = prepare_launch(Profile(name="p", mod_folders=[str(mod_dir)], offline=False), Settings(me2_launcher_path=str(me2)), paths)
+    plan = prepare_launch(Profile(name="p", mod_folders=[str(mod_dir)], offline=False, save_slot="modded"), Settings(me2_launcher_path=str(me2)), paths)
     assert len(plan.warnings) == 1 and "soft-ban" in plan.warnings[0]
 
 

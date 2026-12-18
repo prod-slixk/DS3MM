@@ -22,7 +22,7 @@ from PySide6.QtWidgets import (
 
 from ..context import AppContext
 from ..core.config import ConfigError
-from ..core.modengine import ModEngineError, prepare_launch, start
+from ..core.modengine import ModEngineError, prepare_launch, save_rule_problem, start
 from ..core.profiles import Profile, ProfileError
 from ..core.saves import SaveError, SwapRecordError
 from . import dialogs
@@ -124,6 +124,11 @@ class ProfilesTab(QWidget):
         self.detail = QLabel()
         self.detail.setWordWrap(True)
         self.detail.setTextFormat(Qt.TextFormat.PlainText)
+        self.rule_label = QLabel()  # the save rule, shown while the selected profile breaks it
+        self.rule_label.setWordWrap(True)
+        self.rule_label.setTextFormat(Qt.TextFormat.PlainText)
+        self.rule_label.setStyleSheet("QLabel { color: #b3261e; font-weight: bold; }")
+        self.rule_label.hide()
 
         self.new_btn = QPushButton("New…")
         self.edit_btn = QPushButton("Edit…")
@@ -141,6 +146,7 @@ class ProfilesTab(QWidget):
         layout = QVBoxLayout(self)
         layout.addWidget(self.list, 1)
         layout.addWidget(self.detail)
+        layout.addWidget(self.rule_label)
         layout.addLayout(row)
 
         self.new_btn.clicked.connect(self.new_profile)
@@ -181,6 +187,7 @@ class ProfilesTab(QWidget):
         have = name is not None
         for b in (self.edit_btn, self.dup_btn, self.del_btn, self.active_btn, self.launch_btn):
             b.setEnabled(have)
+        self._show_rule_problem(None)
         if not have:
             broken = len(self.ctx.profiles.broken)
             self.detail.setText(
@@ -192,6 +199,7 @@ class ProfilesTab(QWidget):
         except ProfileError as exc:
             self.detail.setText(f"⚠ {exc}")
             return
+        self._show_rule_problem(save_rule_problem(p))
         lines = [
             f"Mods: {len(p.mod_folders)}   Mode: {'offline' if p.offline else 'ONLINE'}   "
             f"Save slot: {p.save_slot or 'unchanged'}",
@@ -200,6 +208,11 @@ class ProfilesTab(QWidget):
         if p.notes.strip():
             lines.append(p.notes.strip())
         self.detail.setText("\n".join(lines))
+
+    def _show_rule_problem(self, problem: str | None) -> None:
+        """Show why the selected profile can't launch under the save rule (launch refuses it too)."""
+        self.rule_label.setText(f"⚠ {problem}" if problem else "")
+        self.rule_label.setVisible(bool(problem))
 
     # ----- CRUD -----
 
