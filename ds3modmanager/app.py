@@ -66,11 +66,12 @@ def main(argv: list[str] | None = None) -> int:
     from . import ipc
     from .context import load_context
     from .core.config import ConfigError
-    from .ui import dialogs
+    from .ui import dialogs, theme
 
     args = list(sys.argv if argv is None else argv)
     app = QApplication.instance() or QApplication(args)
     app.setApplicationName("DS3 Mod Manager")
+    theme.apply(app)  # before any dialog can appear
     try:
         paths = AppPaths.from_environment()
     except ConfigError as exc:

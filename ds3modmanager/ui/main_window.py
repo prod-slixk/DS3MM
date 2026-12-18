@@ -1,6 +1,6 @@
-"""Main window: persistent offline-warning banner over five tabs, the download queue and nxm link routing.
+"""Main window: five pages behind a menu, a permanent offline warning, the download queue and nxm link routing.
 
-Tabs: Profiles, Mods, Explore Nexus, Saves, Settings. The window owns the
+Pages: Profiles, Mods, Explore Nexus, Saves, Settings. The window owns the
 :class:`~ds3modmanager.core.download_manager.DownloadManager` (built by an injectable factory) and
 routes ``nxm://`` links (:meth:`MainWindow.handle_link`): Dark Souls III links are queued, links for
 other games are passed on to the app that handled nxm links before DS3 Mod Manager took them over.
@@ -9,39 +9,39 @@ through the process-wide dispatcher (see :mod:`ds3modmanager.ui.explore_tab`).
 """
 from __future__ import annotations
 
-import ctypes
 import hashlib
 import ntpath
-import os
 import subprocess
 import sys
 import time
 import weakref
-from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from collections.abc import Callable
 from typing import Any
 
 import shiboken6
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QEvent, Qt
 from PySide6.QtGui import QCloseEvent
-from PySide6.QtWidgets import QLabel, QMainWindow, QTabWidget, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QLabel, QMainWindow
 
+from .. import __version__
 from ..context import AppContext
 from ..core import library
 from ..core import nxm
 from ..core import secrets as key_store
+from ..core._process import external_environment, standard_dll_search
 from ..core.config import Settings
 from ..core.download_manager import DownloadManager, DownloadManagerError, JobSnapshot
 from ..core.nxm import HandlerRecord, NxmError, parse_nxm
 from ..ipc import IpcMessage
 from . import dialogs
+from .chrome import PageStack
 from .explore_tab import ExploreTab, _get_dispatcher
 from .mods_tab import ModsTab
 from .profiles_tab import ProfilesTab
 from .saves_tab import SavesTab
 from .settings_tab import SettingsTab, is_this_app
 
-BANNER_TEXT = "Modded profiles launch OFFLINE. Never go online on a modded save — soft-ban risk."
+BANNER_TEXT = "Play modded saves offline only. Going online with mods risks a soft-ban."
 CLOSE_CONFIRM_TEXT = "Downloads in progress will be cancelled. Quit?"
 FORWARD_REPEAT_SECONDS = 10.0  # the same link is not passed on twice this quickly (stops a loop between apps)
 
@@ -51,60 +51,13 @@ ManagerFactory = Callable[[AppContext, Callable[[JobSnapshot], None]], Any]
 # ----- starting another program (the previous nxm handler) -----
 
 
-def _external_environment() -> dict[str, str]:
-    """Our environment minus what a PyInstaller build adds, so another program starts as it normally would.
-
-    ``PYINSTALLER_RESET_ENVIRONMENT=1`` makes a PyInstaller-built program start as a fresh instance,
-    PyInstaller's private ``_PYI_*`` variables are dropped, and ``PATH`` entries inside our bundle go.
-    """
-    env = dict(os.environ)
-    if not getattr(sys, "frozen", False):
-        return env
-    env = {k: v for k, v in env.items() if not k.upper().startswith("_PYI_")}
-    env["PYINSTALLER_RESET_ENVIRONMENT"] = "1"
-    bundle = getattr(sys, "_MEIPASS", None)
-    if bundle and env.get("PATH"):
-        root = os.path.normcase(os.path.abspath(bundle)).rstrip("\\/")
-        kept = [p for p in env["PATH"].split(os.pathsep)
-                if p and not (os.path.normcase(os.path.abspath(p)) + os.sep).startswith(root + os.sep)]
-        env["PATH"] = os.pathsep.join(kept)
-    return env
-
-
-@contextmanager
-def _standard_dll_search() -> Iterator[None]:
-    """In a PyInstaller build, undo its ``SetDllDirectoryW`` while a child starts (children inherit it).
-
-    The previous DLL directory is put back afterwards, so this app keeps loading its own DLLs.
-    """
-    if not getattr(sys, "frozen", False) or os.name != "nt":
-        yield
-        return
-    from ctypes import wintypes
-
-    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-    kernel32.GetDllDirectoryW.argtypes = [wintypes.DWORD, wintypes.LPWSTR]
-    kernel32.GetDllDirectoryW.restype = wintypes.DWORD
-    kernel32.SetDllDirectoryW.argtypes = [wintypes.LPCWSTR]
-    kernel32.SetDllDirectoryW.restype = wintypes.BOOL
-    buffer = ctypes.create_unicode_buffer(32768)
-    length = kernel32.GetDllDirectoryW(len(buffer), buffer)
-    previous = buffer.value if 0 < length < len(buffer) else None
-    kernel32.SetDllDirectoryW(None)
-    try:
-        yield
-    finally:
-        if previous:
-            kernel32.SetDllDirectoryW(previous)
-
-
 def start_process(command: str) -> None:
     """Start ``command`` (a full Windows command line) as an independent program, never through a shell.
 
     Tests replace this. Errors are raised as :class:`OSError`.
     """
-    with _standard_dll_search():
-        subprocess.Popen(command, shell=False, close_fds=True, env=_external_environment())
+    with standard_dll_search():
+        subprocess.Popen(command, shell=False, close_fds=True, env=external_environment())
 
 
 # ----- the download manager -----
@@ -157,17 +110,13 @@ class MainWindow(QMainWindow):
         super().__init__()
         self.ctx = ctx
         self.setWindowTitle("DS3 Mod Manager")
-        self.resize(1000, 680)
+        self.resize(1180, 760)
         self._downloads_stopped = False
         self._recent_forwards: dict[str, float] = {}
 
         self.banner = QLabel(BANNER_TEXT)
         self.banner.setObjectName("offlineBanner")
-        self.banner.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.banner.setWordWrap(True)
-        self.banner.setStyleSheet(
-            "QLabel#offlineBanner { background: #7a1f1f; color: white; font-weight: bold; padding: 8px; }"
-        )
 
         self.profiles_tab = ProfilesTab(ctx)
         self.mods_tab = ModsTab(ctx)
@@ -178,20 +127,14 @@ class MainWindow(QMainWindow):
         self.settings_tab = SettingsTab(ctx, downloads_active=lambda: bool((check := active()) and check()))
         self.downloads = self._start_downloads(manager_factory or create_download_manager)
 
-        self.tabs = QTabWidget()
+        self.tabs = PageStack(__version__, self.banner)
         self.tabs.addTab(self.profiles_tab, "Profiles")
         self.tabs.addTab(self.mods_tab, "Mods")
         self.tabs.addTab(self.explore_tab, "Explore Nexus")
         self.tabs.addTab(self.saves_tab, "Saves")
         self.tabs.addTab(self.settings_tab, "Settings")
 
-        central = QWidget()
-        layout = QVBoxLayout(central)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(0)
-        layout.addWidget(self.banner)
-        layout.addWidget(self.tabs, 1)
-        self.setCentralWidget(central)
+        self.setCentralWidget(self.tabs)
 
         # Tabs report through signals; the window keeps them in sync.
         for tab in (self.profiles_tab, self.mods_tab, self.explore_tab, self.saves_tab, self.settings_tab):
@@ -213,6 +156,13 @@ class MainWindow(QMainWindow):
         refresh = getattr(widget, "refresh", None)
         if callable(refresh):
             refresh()
+
+    def changeEvent(self, event: QEvent) -> None:  # noqa: N802 (Qt name)
+        """Coming back to the window: folders and programs may have changed, so check again if Launch is possible."""
+        super().changeEvent(event)
+        if event.type() == QEvent.Type.ActivationChange and self.isActiveWindow() and hasattr(self, "tabs"):
+            if self.tabs.currentWidget() is self.profiles_tab:
+                self.profiles_tab.recheck()
 
     # ----- downloads -----
 

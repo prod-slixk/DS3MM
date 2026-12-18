@@ -1,8 +1,9 @@
-"""The mod library: where extracted downloads are recognised and installed as Mod Engine 2 mod folders.
+"""The mod library: where extracted downloads are recognised and installed as mod folders.
 
-Pure Python (no Qt). A Mod Engine 2 mod folder mirrors the game's data root (``parts/``, ``msg/``,
+Pure Python (no Qt). A game-file mod folder mirrors the game's data root (``parts/``, ``msg/``,
 ``Data0.bdt`` ...). :func:`analyze` finds that root inside an extracted archive; :func:`install`
-moves only the chosen root's contents into ``<mods_dir>/<name> <version> (<mod>-<file>)`` with a
+moves the chosen root's contents, or the complete archive if the mod needs more than its root, into
+``<mods_dir>/<name> <version> (<mod>-<file>)`` with a
 ``ds3mm-mod.json`` manifest, using renames on the same volume and one final atomic folder rename.
 The app's own work folders live in ``<mods_dir>/.ds3mm``; :func:`cleanup_stale` removes only
 leftovers there (staging folders and ``.part`` downloads), never an installed mod.
@@ -18,6 +19,7 @@ from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 from typing import Any, Literal
 
+from . import modfiles
 from ._fs import atomic_write_text, is_link_like, remove_tree_no_follow, sanitize_component
 from .config import AppPaths, ConfigError, Settings, validate_mods_dir
 from .nexus import mod_page_url
@@ -26,19 +28,21 @@ MANIFEST_NAME = "ds3mm-mod.json"
 WORK_DIR_NAME = ".ds3mm"
 MANIFEST_FORMAT = 1
 MAX_FOLDER_NAME = 100
-MAX_ROOT_DEPTH = 4
 MAX_MANIFEST_BYTES = 64 * 1024
 ROOT_SELF = "."
 
-DS3_ASSET_DIRS = frozenset({
-    "action", "chr", "cutscene", "event", "facegen", "font", "map", "menu", "movie", "msg", "mtd", "obj",
-    "other", "param", "parts", "remo", "script", "sfx", "shader", "sound",
-})
-DS3_ROOT_FILES = frozenset({"data0.bdt"})
-LOADER_FILES = frozenset({"dinput8.dll", "modengine.ini"})  # Mod Engine 1 loader files, not mod content
-_IGNORED_DIRS = frozenset({"__macosx"})
-
 LayoutKind = Literal["loose", "dll", "unknown"]
+LOADER_FILES = modfiles.LOADER_FILES
+DLL_MOD_NOTE = "This is a DLL mod: the game loads it as a program file. Only profiles that use me3 can load it."
+SAVE_FILE_NOTE = (
+    "This download is a save file (.sl2), not a mod, so it can't be added to a profile. It replaces a character save; "
+    "this app never puts it in your save folder."
+)
+# Notes written by versions before 1.4 that are no longer true.
+_OUTDATED_NOTES = {
+    "No game asset folders were found; this looks like a DLL mod. Its files are installed as they are, "
+    "and it may need extra setup (for example Mod Engine 2's external_dlls) that this app does not do.": DLL_MOD_NOTE,
+}
 
 
 class LibraryError(Exception):
@@ -53,6 +57,7 @@ class Layout:
     kind: LayoutKind
     roots: tuple[str, ...] = ()
     notes: tuple[str, ...] = ()
+    whole: bool = False  # keep everything in the archive, not only the chosen root
 
 
 @dataclass(frozen=True)
@@ -110,75 +115,49 @@ def _entries(folder: Path) -> list[os.DirEntry]:
         return list(it)
 
 
-def _is_real_dir(entry: os.DirEntry) -> bool:
-    try:
-        return entry.is_dir(follow_symlinks=False) and not is_link_like(entry.stat(follow_symlinks=False))
-    except OSError:
-        return False
-
-
-def _is_loose_root(folder: Path) -> bool:
-    for entry in _entries(folder):
-        lower = entry.name.casefold()
-        if lower in DS3_ASSET_DIRS and _is_real_dir(entry):
-            return True
-        if lower in DS3_ROOT_FILES and entry.is_file(follow_symlinks=False):
-            return True
-    return False
-
-
-def _has_dll(folder: Path) -> bool:
-    stack = [folder]
-    while stack:
-        for entry in _entries(stack.pop()):
-            if _is_real_dir(entry):
-                stack.append(Path(entry.path))
-            elif entry.name.casefold().endswith(".dll"):
-                return True
-    return False
-
-
 def _rel(staging: Path, folder: Path) -> str:
     rel = folder.relative_to(staging)
     return ROOT_SELF if rel == Path(".") else PurePosixPath(*rel.parts).as_posix()
 
 
 def analyze(staging_dir: Path) -> Layout:
-    """Find the Mod Engine 2 mod root(s) in an extracted archive.
+    """Find the mod root(s) in an extracted archive.
 
     A loose root is a folder (searched breadth-first down to depth 4) that directly holds a known DS3
     asset folder (``parts``, ``msg`` ... case-insensitive) or ``Data0.bdt``. Folders below a root are
     not searched, so nested roots do not count; independent roots (e.g. one per version) are all
     returned as candidates. Without a loose root the kind is ``"dll"`` if any ``.dll`` exists, else
-    ``"unknown"``.
+    ``"unknown"``. If the mod needs files outside its root (its author's ``.me3`` profile, or DLLs
+    beside the root), ``whole`` is set and :func:`install` keeps the archive complete.
     """
     staging = Path(staging_dir)
-    roots: list[Path] = []
-    level = [staging]
-    for _depth in range(MAX_ROOT_DEPTH + 1):
-        next_level: list[Path] = []
-        for folder in level:
-            if _is_loose_root(folder):
-                roots.append(folder)
-                continue
-            next_level.extend(
-                Path(e.path) for e in sorted(_entries(folder), key=lambda e: e.name.casefold())
-                if _is_real_dir(e) and e.name.casefold() not in _IGNORED_DIRS
-            )
-        level = next_level
-        if not level:
-            break
+    profiled = bool(modfiles.find_me3_profiles(staging))
+    if profiled:
+        contents = _read_profiled(staging)
+        if contents is not None and contents.packages:
+            return Layout(kind="loose", roots=(ROOT_SELF,), notes=contents.notes, whole=True)
+        if contents is not None and contents.needs_me3:
+            return Layout(kind="dll", notes=(DLL_MOD_NOTE, *contents.notes), whole=True)
+    roots = modfiles.find_loose_roots(staging)
     if roots:
         rels = tuple(sorted((_rel(staging, r) for r in roots), key=str.casefold))
-        return Layout(kind="loose", roots=rels, notes=_loose_notes(staging, roots))
-    if _has_dll(staging):
-        return Layout(kind="dll", notes=(
-            "No game asset folders were found; this looks like a DLL mod. Its files are installed as they are, "
-            "and it may need extra setup (for example Mod Engine 2's external_dlls) that this app does not do.",
-        ))
+        whole = profiled or any(modfiles.has_side_dlls(staging, r) for r in roots)
+        return Layout(kind="loose", roots=rels, notes=_loose_notes(staging, roots), whole=whole)
+    if modfiles.has_dll(staging):
+        return Layout(kind="dll", notes=(DLL_MOD_NOTE,), whole=True)
+    if modfiles.has_save_file(staging):
+        return Layout(kind="unknown", notes=(SAVE_FILE_NOTE,), whole=True)
     return Layout(kind="unknown", notes=(
         "No game asset folders or DLLs were found. The files are installed as they are; check the folder before using it.",
-    ))
+    ), whole=True)
+
+
+def _read_profiled(staging: Path) -> modfiles.ModContents | None:
+    try:
+        contents = modfiles.read_mod(staging)
+    except modfiles.ModContentError:
+        return None
+    return contents if contents.profile is not None else None
 
 
 def _loose_notes(staging: Path, roots: list[Path]) -> tuple[str, ...]:
@@ -200,7 +179,7 @@ def _loose_notes(staging: Path, roots: list[Path]) -> tuple[str, ...]:
     if found:
         notes.append(
             f"Ignored {', '.join(found)}: these belong to the old Mod Engine 1 loader. "
-            "Mod Engine 2 loads the mod folder directly."
+            "The app's own mod loader does their job."
         )
     return tuple(notes)
 
@@ -245,6 +224,7 @@ def install(
 
     ``root`` must be one of ``layout.roots`` for a loose mod (it may be None when there is exactly
     one); dll/unknown layouts install the whole staging contents and are flagged ``needs_review``.
+    A loose layout marked ``whole`` also keeps everything, except the roots that were not chosen.
     ``mods_dir`` is re-validated with :func:`~ds3modmanager.core.config.validate_mods_dir` first, and
     ``staging_dir`` must live under it (same volume). Nothing is overwritten: an existing install of
     the same mod file, or an existing folder with the target name, is refused.
@@ -274,6 +254,11 @@ def install(
         _check_inside(source, staging, "mod folder")
     if not source.is_dir() or is_link_like(os.lstat(source)):
         raise LibraryError("The chosen mod folder is missing from the unpacked files.")
+
+    unchosen: tuple[str, ...] = ()
+    if layout.whole:
+        source = staging
+        unchosen = tuple(r for r in layout.roots if r != root)
 
     existing = find_installed(mods_dir, meta.mod_id, meta.file_id)
     if existing is not None:
@@ -318,6 +303,8 @@ def install(
             dst = build / entry.name
             os.replace(entry.path, dst)
             moved.append((Path(entry.path), dst))
+        for other in unchosen:
+            remove_tree_no_follow(build.joinpath(*PurePosixPath(other).parts))
         atomic_write_text(build / MANIFEST_NAME, json.dumps(_manifest(record), indent=2, ensure_ascii=False) + "\n")
         os.rename(build, target)  # one atomic step: the library sees nothing or a complete mod
     except OSError as exc:
@@ -386,7 +373,7 @@ def read_manifest(folder: Path) -> InstalledMod | None:
         file_id=file_id,
         kind=kind,
         needs_review=raw.get("needs_review") is True,
-        notes=tuple(notes),
+        notes=tuple(_OUTDATED_NOTES.get(n, n) for n in notes),
         **texts,
     )
 

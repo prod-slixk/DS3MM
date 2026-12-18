@@ -353,7 +353,8 @@ class DownloadManager:
         mods_dir = self._mods_dir()
         existing = library.find_installed(mods_dir, link.mod_id, link.file_id)
         if existing is not None:
-            raise _Failed(f"This file is already installed in the mod library ({existing.path.name}).")
+            raise _Failed(f"This file is already installed in the mod library ({existing.path.name}). "
+                          "To download it again, remove it in the Mods tab first.")
         try:
             client = self._client_factory(api_key)
             account = self._account(client, api_key)

@@ -23,6 +23,7 @@ exe = EXE(
     exclude_binaries=True,
     name="DS3ModManager",
     console=False,
+    icon="assets/ds3modmanager.ico",
     debug=False,
     strip=False,
     upx=False,

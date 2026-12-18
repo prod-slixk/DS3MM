@@ -22,7 +22,7 @@ from datetime import datetime
 
 import shiboken6
 from PySide6.QtCore import QBuffer, QByteArray, QIODevice, QObject, Qt, QUrl, Signal, Slot
-from PySide6.QtGui import QDesktopServices, QImage, QImageReader, QPalette, QPixmap
+from PySide6.QtGui import QDesktopServices, QImage, QImageReader, QPixmap
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QComboBox,
@@ -50,6 +50,8 @@ from ..core.nexus import (
     SortOrder,
     mod_page_url,
 )
+from . import theme
+from .chrome import Page, tidy
 
 Job = Callable[[], None]
 
@@ -64,7 +66,6 @@ LOADING = "Loading…"
 ATTRIBUTION = "Mod data from Nexus Mods. Downloads happen on nexusmods.com."
 INSTALL_HINT = "To install: open the mod on Nexus → Files → 'Mod Manager Download'."
 SEARCH_PLACEHOLDER = "Search Dark Souls III mods on Nexus"
-_ERROR_STYLE = "color: #b3261e;"
 _SORT_ORDERS = tuple(SortOrder)
 
 
@@ -187,7 +188,7 @@ def decode_thumbnail(data: bytes) -> QPixmap | None:
     )
 
 
-class ExploreTab(QWidget):
+class ExploreTab(Page):
     status = Signal(str)
 
     def __init__(
@@ -229,17 +230,17 @@ class ExploreTab(QWidget):
         top.addWidget(self.search_btn)
 
         # results table (the server sorts; no client-side sorting)
-        self.table = QTableWidget(0, len(COLUMNS))
+        self.table = tidy(QTableWidget(0, len(COLUMNS)))
         self.table.setHorizontalHeaderLabels(list(COLUMNS))
+        for column in (2, 3):  # over right-aligned numbers
+            self.table.horizontalHeaderItem(column).setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self.table.setSortingEnabled(False)
         self.table.setWordWrap(False)
-        self.table.verticalHeader().setVisible(False)
         header = self.table.horizontalHeader()
         header.setSectionsClickable(False)
-        header.setHighlightSections(False)
         header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)  # Name takes the spare width
         header.setSectionResizeMode(1, QHeaderView.ResizeMode.Interactive)  # authors can be very long: elide
         header.resizeSection(1, AUTHOR_COLUMN_WIDTH)
@@ -254,13 +255,9 @@ class ExploreTab(QWidget):
         self.thumbnail_label = _plain_label(NO_PREVIEW, wrap=False, selectable=False)
         self.thumbnail_label.setFixedSize(THUMB_WIDTH, THUMB_HEIGHT)
         self.thumbnail_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.thumbnail_label.setStyleSheet("QLabel { border: 1px solid palette(mid); }")
+        self.thumbnail_label.setObjectName("thumbnail")
         self.name_label = _plain_label()
-        font = self.name_label.font()
-        font.setBold(True)
-        if font.pointSizeF() > 0:
-            font.setPointSizeF(font.pointSizeF() * 1.2)
-        self.name_label.setFont(font)
+        theme.set_role(self.name_label, "name")
         self.author_label = _plain_label()
         self.version_label = _plain_label()
         self.category_label = _plain_label()
@@ -270,7 +267,7 @@ class ExploreTab(QWidget):
         self.summary_label.setAlignment(Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft)
         self.open_btn = QPushButton("Open on Nexus")
         self.install_hint_label = _plain_label(INSTALL_HINT)
-        self.install_hint_label.setForegroundRole(QPalette.ColorRole.PlaceholderText)
+        theme.set_role(self.install_hint_label, "quiet")
         details = QWidget()
         column = QVBoxLayout(details)
         column.addWidget(self.thumbnail_label, 0, Qt.AlignmentFlag.AlignHCenter)
@@ -312,13 +309,9 @@ class ExploreTab(QWidget):
         bottom.addWidget(self.message_label, 1)
 
         self.attribution_label = _plain_label(ATTRIBUTION)
-        self.attribution_label.setForegroundRole(QPalette.ColorRole.PlaceholderText)
-        small = self.attribution_label.font()
-        if small.pointSizeF() > 0:
-            small.setPointSizeF(small.pointSizeF() * 0.9)
-        self.attribution_label.setFont(small)
+        theme.set_role(self.attribution_label, "quiet")
 
-        layout = QVBoxLayout(self)
+        layout = self.page_layout("Explore Nexus")
         layout.addLayout(top)
         layout.addWidget(self.splitter, 1)
         layout.addLayout(bottom)
@@ -394,7 +387,7 @@ class ExploreTab(QWidget):
 
     def _set_message(self, text: str, *, error: bool = False) -> None:
         self.message_label.setText(text)
-        self.message_label.setStyleSheet(_ERROR_STYLE if error else "")
+        theme.set_role(self.message_label, "problem" if error else "")
 
     def _update_paging(self) -> None:
         page = self._page

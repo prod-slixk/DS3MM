@@ -206,18 +206,18 @@ def test_prepare_launch_refuses_and_writes_nothing(paths: AppPaths, me2: Path, t
     mod = tmp_path / "Cinders"
     mod.mkdir()
     with pytest.raises(ModEngineError) as info:
-        prepare_launch(Profile(name="p", mod_folders=[str(mod)], save_slot=slot), Settings(me2_launcher_path=str(me2)), paths)
+        prepare_launch(Profile(name="p", mod_folders=[str(mod)], save_slot=slot, loader="me2"), Settings(me2_launcher_path=str(me2)), paths)
     assert str(info.value) == SAVE_RULE_MESSAGE
     assert not paths.generated_dir.exists()
 
 
 def test_prepare_launch_without_mods_works_on_the_vanilla_slot(paths: AppPaths, me2: Path) -> None:
-    plan = prepare_launch(Profile(name="p", mod_folders=[], save_slot="vanilla"), Settings(me2_launcher_path=str(me2)), paths)
+    plan = prepare_launch(Profile(name="p", mod_folders=[], save_slot="vanilla", loader="me2"), Settings(me2_launcher_path=str(me2)), paths)
     assert plan.config_path.is_file()
 
 
 def test_prepare_launch_with_mods_and_a_modded_slot_works(paths: AppPaths, me2: Path, tmp_path: Path) -> None:
     mod = tmp_path / "Cinders"
     mod.mkdir()
-    plan = prepare_launch(Profile(name="p", mod_folders=[str(mod)], save_slot="Cinders"), Settings(me2_launcher_path=str(me2)), paths)
+    plan = prepare_launch(Profile(name="p", mod_folders=[str(mod)], save_slot="Cinders", loader="me2"), Settings(me2_launcher_path=str(me2)), paths)
     assert plan.config_path.is_file()

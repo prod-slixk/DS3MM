@@ -49,6 +49,7 @@ def test_profile_is_stored_as_json_file_per_profile(store: ProfileStore, paths: 
         "offline": True,
         "save_slot": None,
         "notes": "",
+        "loader": "me3",
     }
 
 
@@ -242,3 +243,19 @@ def test_set_active_unknown_profile_raises_and_keeps_old(store: ProfileStore, se
     with pytest.raises(ProfileError, match="does not exist"):
         store.set_active("ghost")
     assert settings.active_profile == "p"
+
+
+# ----- the mod loader -----
+
+
+def test_a_profile_from_an_older_version_uses_me3(store: ProfileStore, paths: AppPaths) -> None:
+    paths.profiles_dir.mkdir(parents=True)
+    (paths.profiles_dir / "Old.json").write_text('{"name": "Old", "mod_folders": [], "offline": true}', encoding="utf-8")
+    assert store.get("Old").loader == "me3"
+
+
+def test_the_loader_is_kept_and_checked(store: ProfileStore) -> None:
+    store.create(make("Backup", loader="me2"))
+    assert store.get("Backup").loader == "me2" and store.duplicate("Backup").loader == "me2"
+    with pytest.raises(ProfileError, match="Unknown mod loader"):
+        store.create(make("Odd", loader="me9"))

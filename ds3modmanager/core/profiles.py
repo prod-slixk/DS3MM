@@ -13,6 +13,11 @@ from ._fs import atomic_write_text, is_safe_name
 from .config import AppPaths, Settings, save_settings
 
 
+LOADER_ME3 = "me3"
+LOADER_ME2 = "me2"  # Mod Engine 2
+LOADERS = (LOADER_ME3, LOADER_ME2)
+
+
 class ProfileError(Exception):
     """A profile operation was refused or a profile file is unusable."""
 
@@ -20,10 +25,11 @@ class ProfileError(Exception):
 @dataclass
 class Profile:
     name: str
-    mod_folders: list[str] = field(default_factory=list)  # ordered = Mod Engine 2 load order
+    mod_folders: list[str] = field(default_factory=list)  # ordered: the top one wins where mods overlap
     offline: bool = True
     save_slot: str | None = None
     notes: str = ""
+    loader: str = LOADER_ME3
 
     def missing_folders(self) -> list[str]:
         return [f for f in self.mod_folders if not Path(f).is_dir()]
@@ -46,6 +52,8 @@ def _validate(profile: Profile) -> None:
         raise ProfileError(f"Invalid slot name {profile.save_slot!r} for profile {profile.name!r}.")
     if not isinstance(profile.offline, bool) or not isinstance(profile.notes, str):
         raise ProfileError("Profile fields have the wrong type.")
+    if profile.loader not in LOADERS:
+        raise ProfileError(f"Unknown mod loader {profile.loader!r} for profile {profile.name!r}.")
 
 
 class ProfileStore:
@@ -92,6 +100,7 @@ class ProfileStore:
             offline=raw.get("offline", True),
             save_slot=slot,
             notes=raw.get("notes", ""),
+            loader=raw.get("loader", LOADER_ME3),  # files from before 1.4 name none
         )
         try:
             _validate(profile)
@@ -106,6 +115,7 @@ class ProfileStore:
             "offline": profile.offline,
             "save_slot": profile.save_slot,
             "notes": profile.notes,
+            "loader": profile.loader,
         }
         try:
             atomic_write_text(self._file(file_name or profile.name), json.dumps(payload, indent=2, ensure_ascii=False) + "\n")

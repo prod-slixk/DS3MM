@@ -130,6 +130,7 @@ def contained_download_ui(monkeypatch):
     calls: list[str] = []
     monkeypatch.setattr(main_window, "start_process", lambda command: calls.append("main_window.start_process"))
     monkeypatch.setattr(mods_tab, "open_url", lambda url: calls.append(f"mods_tab.open_url {url!r}"))
+    monkeypatch.setattr(mods_tab, "move_to_trash", lambda folder: calls.append(f"mods_tab.move_to_trash {folder}"))
     monkeypatch.setattr(settings_tab, "open_url", lambda url: calls.append(f"settings_tab.open_url {url!r}"))
     monkeypatch.setattr(settings_tab, "run_in_thread", lambda job: job())
     yield calls

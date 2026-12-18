@@ -8,25 +8,24 @@ from PySide6.QtCore import Qt, QUrl, Signal
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
     QAbstractItemView,
-    QGroupBox,
     QHBoxLayout,
     QInputDialog,
     QLabel,
     QListWidget,
     QListWidgetItem,
     QPushButton,
-    QVBoxLayout,
     QWidget,
 )
 
 from ..context import AppContext
 from ..core.saves import RESERVED_SLOTS, SaveError, SwapRecordError
-from . import dialogs
+from . import dialogs, theme
+from .chrome import Page, section
 
 _ROLE = Qt.ItemDataRole.UserRole
 
 
-class SavesTab(QWidget):
+class SavesTab(Page):
     status = Signal(str)
     changed = Signal()  # slots, backups or the live slot changed
 
@@ -58,13 +57,8 @@ class SavesTab(QWidget):
         self.restore_btn = QPushButton("Restore selected backup…")
         self.open_backups_btn = QPushButton("Open backup folder")
 
-        top = QHBoxLayout()
-        for b in (self.backup_btn, self.open_btn, self.open_backups_btn):
-            top.addWidget(b)
-        top.addStretch(1)
-
-        slots_box = QGroupBox("Save slots")
-        slots_layout = QVBoxLayout(slots_box)
+        slots_box, slots_layout = section("Save slots")
+        slots_layout.addWidget(theme.heading("Switching takes a backup first.", "quiet"))
         slots_layout.addWidget(self.slots_list)
         row = QHBoxLayout()
         row.addWidget(self.switch_btn)
@@ -72,19 +66,23 @@ class SavesTab(QWidget):
         row.addStretch(1)
         slots_layout.addLayout(row)
 
-        backups_box = QGroupBox("Backups (newest first — never deleted by this app)")
-        backups_layout = QVBoxLayout(backups_box)
+        backups_box, backups_layout = section("Backups")
+        backups_layout.addWidget(theme.heading("Newest first. This app never deletes them.", "quiet"))
         backups_layout.addWidget(self.backups_list)
-        backups_layout.addWidget(self.restore_btn)
+        backups_layout.addWidget(self.restore_btn, 0, Qt.AlignmentFlag.AlignLeft)
 
-        layout = QVBoxLayout(self)
-        layout.addWidget(self.live_label)
+        layout = self.page_layout("Saves", self.backup_btn, self.open_btn, self.open_backups_btn)
+        theme.set_role(self.live_label, "quiet")
         layout.addWidget(self.slot_label)
+        layout.addWidget(self.live_label)
         layout.addWidget(self.setup_label)
-        layout.addWidget(self.setup_btn)
-        layout.addLayout(top)
-        layout.addWidget(slots_box, 1)
-        layout.addWidget(backups_box, 1)
+        layout.addWidget(self.setup_btn, 0, Qt.AlignmentFlag.AlignLeft)
+        layout.addSpacing(12)
+        columns = QHBoxLayout()
+        columns.setSpacing(28)
+        columns.addWidget(slots_box, 1)
+        columns.addWidget(backups_box, 1)
+        layout.addLayout(columns, 1)
 
         self.setup_btn.clicked.connect(self.setup_slots)
         self.backup_btn.clicked.connect(self.backup_now)

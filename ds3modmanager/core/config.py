@@ -83,6 +83,7 @@ class AppPaths:
 class Settings:
     game_path: str | None = None
     me2_launcher_path: str | None = None
+    me3_path: str | None = None  # me3.exe
     backup_dir: str | None = None
     steam_id: str | None = None  # user override; None means auto-detect
     live_slot: str | None = None  # name of the slot currently in the live save file

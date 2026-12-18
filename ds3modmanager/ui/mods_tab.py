@@ -15,11 +15,10 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from PySide6.QtCore import Qt, QUrl, Signal
-from PySide6.QtGui import QDesktopServices, QPalette
+from PySide6.QtCore import QFile, Qt, QUrl, Signal
+from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
     QAbstractItemView,
-    QGroupBox,
     QHBoxLayout,
     QHeaderView,
     QInputDialog,
@@ -29,7 +28,6 @@ from PySide6.QtWidgets import (
     QSplitter,
     QTableWidget,
     QTableWidgetItem,
-    QVBoxLayout,
     QWidget,
 )
 
@@ -40,8 +38,9 @@ from ..core.download_manager import DownloadManagerError, JobSnapshot, JobState
 from ..core.library import InstalledMod
 from ..core.modengine import save_rule_problem
 from ..core.nexus import mod_page_url
-from ..core.profiles import ProfileError
-from . import dialogs
+from ..core.profiles import LOADER_ME3, ProfileError
+from . import dialogs, theme
+from .chrome import Page, section, tidy
 from .explore_tab import _plain_label
 
 HOW_TO = (
@@ -49,8 +48,10 @@ HOW_TO = (
     "(set this up in Settings)."
 )
 JOB_COLUMNS = ("Download", "State", "Progress", "Message")
-LIBRARY_COLUMNS = ("Name", "Version", "Kind", "Nexus ID", "Folder")
-KIND_LABELS = {"loose": "Loose", "dll": "DLL mod", "unknown": "Unknown"}
+LIBRARY_COLUMNS = ("Name", "Version", "Kind", "Nexus ID", "Folder", "Used in")
+USED_IN_COLUMN = 5
+KIND_LABELS = {"loose": "Game files", "dll": "DLL mod", "unknown": "Not a mod"}
+PROFILE_KINDS = ("loose", "dll")  # what a profile can load
 STATE_LABELS = {
     JobState.QUEUED: "Waiting",
     JobState.RESOLVING: "Checking",
@@ -63,10 +64,8 @@ STATE_LABELS = {
     JobState.FAILED: "Failed",
     JobState.CANCELLED: "Cancelled",
 }
-DLL_NOTE = "DLL mods aren't loaded by profiles yet, so this one can't be added to a profile."
 UNKNOWN_NOTE = (
-    "No game asset folders were found in this download, so it can't be added to a profile. "
-    "Check its folder yourself."
+    "No game files or DLLs were found in this download, so it can't be added to a profile."
 )
 ROOT_SELF_LABEL = "(the top of the archive)"
 MAX_MESSAGES = 200
@@ -77,6 +76,12 @@ _ROLE = Qt.ItemDataRole.UserRole
 def open_url(url: QUrl | str) -> bool:
     """Open ``url`` (a web page, or a folder as a file URL) with the desktop. Tests replace this."""
     return QDesktopServices.openUrl(url if isinstance(url, QUrl) else QUrl(url))
+
+
+def move_to_trash(folder: Path) -> bool:
+    """Move ``folder`` to the Recycle Bin. Tests replace this."""
+    result = QFile.moveToTrash(str(folder))
+    return result[0] if isinstance(result, tuple) else bool(result)
 
 
 def choose_root(parent: QWidget | None, candidates: Sequence[str]) -> str | None:
@@ -142,7 +147,7 @@ def _folder_of(snapshot: JobSnapshot) -> Path | None:
     return Path(target).parent if target is not None else None
 
 
-class ModsTab(QWidget):
+class ModsTab(Page):
     status = Signal(str)
     changed = Signal()  # a profile was changed (a mod folder was added)
 
@@ -159,10 +164,8 @@ class ModsTab(QWidget):
         self.library_label = _plain_label()
         self.open_library_btn = QPushButton("Open library folder")
         self.howto_label = _plain_label(HOW_TO)
-        self.howto_label.setForegroundRole(QPalette.ColorRole.PlaceholderText)
-        header_row = QHBoxLayout()
-        header_row.addWidget(self.library_label, 1)
-        header_row.addWidget(self.open_library_btn)
+        for label in (self.library_label, self.howto_label):
+            theme.set_role(label, "quiet")
 
         # downloads
         self.jobs_table = self._make_table(JOB_COLUMNS)
@@ -174,6 +177,7 @@ class ModsTab(QWidget):
         jobs_header.resizeSection(2, 220)
         jobs_header.setSectionResizeMode(3, QHeaderView.ResizeMode.Stretch)
         self.job_detail_label = _plain_label()
+        theme.set_role(self.job_detail_label, "quiet")
         self.cancel_btn = QPushButton("Cancel")
         self.choose_btn = QPushButton("Choose version…")
         self.show_btn = QPushButton("Show in folder")
@@ -186,10 +190,9 @@ class ModsTab(QWidget):
         self.messages = QPlainTextEdit()
         self.messages.setReadOnly(True)
         self.messages.setMaximumBlockCount(MAX_MESSAGES)
-        self.messages.setPlaceholderText("Messages about Mod Manager Download links appear here.")
         self.messages.setMaximumHeight(90)
-        downloads_box = QGroupBox("Downloads")
-        downloads_layout = QVBoxLayout(downloads_box)
+        self.messages.hide()  # until there is one
+        downloads_box, downloads_layout = section("Downloads")
         downloads_layout.addWidget(self.jobs_table, 1)
         downloads_layout.addWidget(self.job_detail_label)
         downloads_layout.addLayout(job_buttons)
@@ -201,16 +204,19 @@ class ModsTab(QWidget):
         lib_header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
         for column in range(1, len(LIBRARY_COLUMNS)):
             lib_header.setSectionResizeMode(column, QHeaderView.ResizeMode.ResizeToContents)
+        lib_header.moveSection(USED_IN_COLUMN, 3)  # shown next to the kind
         self.mod_note_label = _plain_label()
+        theme.set_role(self.mod_note_label, "quiet")
         self.add_btn = QPushButton("Add to profile…")
         self.open_folder_btn = QPushButton("Open folder")
         self.open_nexus_btn = QPushButton("Open on Nexus")
+        self.remove_btn = QPushButton("Remove…")
         lib_buttons = QHBoxLayout()
         for button in (self.add_btn, self.open_folder_btn, self.open_nexus_btn):
             lib_buttons.addWidget(button)
         lib_buttons.addStretch(1)
-        library_box = QGroupBox("Mod library")
-        library_layout = QVBoxLayout(library_box)
+        lib_buttons.addWidget(self.remove_btn)
+        library_box, library_layout = section("Library")
         library_layout.addWidget(self.library_table, 1)
         library_layout.addWidget(self.mod_note_label)
         library_layout.addLayout(lib_buttons)
@@ -219,10 +225,12 @@ class ModsTab(QWidget):
         splitter.addWidget(downloads_box)
         splitter.addWidget(library_box)
         splitter.setChildrenCollapsible(False)
+        splitter.setSizes([220, 380])
 
-        layout = QVBoxLayout(self)
-        layout.addLayout(header_row)
+        layout = self.page_layout("Mods", self.open_library_btn)
         layout.addWidget(self.howto_label)
+        layout.addWidget(self.library_label)
+        layout.addSpacing(8)
         layout.addWidget(splitter, 1)
 
         self.open_library_btn.clicked.connect(self.open_library_folder)
@@ -233,20 +241,20 @@ class ModsTab(QWidget):
         self.add_btn.clicked.connect(self.add_selected_to_profile)
         self.open_folder_btn.clicked.connect(self.open_selected_folder)
         self.open_nexus_btn.clicked.connect(self.open_selected_on_nexus)
+        self.remove_btn.clicked.connect(self.remove_selected)
         self.jobs_table.itemSelectionChanged.connect(self._update_job_buttons)
         self.library_table.itemSelectionChanged.connect(self._update_library_buttons)
         self.refresh()
 
     @staticmethod
     def _make_table(columns: Sequence[str]) -> QTableWidget:
-        table = QTableWidget(0, len(columns))
+        table = tidy(QTableWidget(0, len(columns)))
         table.setHorizontalHeaderLabels(list(columns))
         table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         table.setSortingEnabled(False)
         table.setWordWrap(False)
-        table.verticalHeader().setVisible(False)
         return table
 
     # ----- wiring -----
@@ -272,6 +280,7 @@ class ModsTab(QWidget):
         """Add a line to the message area (plain text, newest last)."""
         stamp = datetime.now().strftime("%H:%M")
         self.messages.appendPlainText(f"{stamp}  {text}")
+        self.messages.show()
 
     # ----- jobs -----
 
@@ -433,12 +442,17 @@ class ModsTab(QWidget):
         self.library_table.setRowCount(len(mods))
         for row, mod in enumerate(mods):
             cells = (mod.name or f"Mod {mod.mod_id}", mod.version, KIND_LABELS.get(mod.kind, "Unknown"),
-                     str(mod.mod_id), mod.path.name)
+                     str(mod.mod_id), mod.path.name, ", ".join(self._users_of(mod)))
             for column, text in enumerate(cells):
                 self.library_table.setItem(row, column, QTableWidgetItem(text))
             if selected is not None and mod.path == selected.path:
                 self.library_table.selectRow(row)
         self._update_library_buttons()
+
+    def _users_of(self, mod: InstalledMod) -> list[str]:
+        """The names of the profiles that load ``mod``."""
+        return [p.name for p in self.ctx.profiles.list_profiles()
+                if any(_same_path(existing, str(mod.path)) for existing in p.mod_folders)]
 
     def selected_mod(self) -> InstalledMod | None:
         rows = self.library_table.selectionModel().selectedRows()
@@ -449,23 +463,20 @@ class ModsTab(QWidget):
 
     def _update_library_buttons(self) -> None:
         mod = self.selected_mod()
-        self.add_btn.setEnabled(mod is not None and mod.kind == "loose")
+        self.add_btn.setEnabled(mod is not None and mod.kind in PROFILE_KINDS)
         self.open_folder_btn.setEnabled(mod is not None)
         self.open_nexus_btn.setEnabled(mod is not None)
+        self.remove_btn.setEnabled(mod is not None)
         if mod is None:
             self.mod_note_label.setText("")
             return
-        lines = []
-        if mod.kind == "dll":
-            lines.append(DLL_NOTE)
-        elif mod.kind != "loose":
-            lines.append(UNKNOWN_NOTE)
+        lines = [] if mod.kind in PROFILE_KINDS or library.SAVE_FILE_NOTE in mod.notes else [UNKNOWN_NOTE]
         lines += [note for note in mod.notes if note]
         self.mod_note_label.setText("\n".join(lines))
 
     def add_selected_to_profile(self) -> None:
         mod = self.selected_mod()
-        if mod is None or mod.kind != "loose":
+        if mod is None or mod.kind not in PROFILE_KINDS:
             return
         store = self.ctx.profiles
         names = [p.name for p in store.list_profiles()]
@@ -490,7 +501,32 @@ class ModsTab(QWidget):
         message = f"Added {title} to profile '{profile.name}'."
         if save_rule_problem(profile) is not None:
             message += " Pick a modded save slot for it in the Profiles tab before launching."
+        if mod.kind == "dll" and profile.loader != LOADER_ME3:
+            message += " This profile uses Mod Engine 2, which can't load it: set its mod loader to me3."
         self.status.emit(message)
+        self.refresh_library()
+        self.changed.emit()
+
+    def remove_selected(self) -> None:
+        """Move the selected mod's folder to the Recycle Bin (confirmed). Profiles are left as they are."""
+        mod = self.selected_mod()
+        if mod is None:
+            return
+        title = mod.name or mod.path.name
+        users = self._users_of(mod)
+        text = f"Move '{title}' to the Recycle Bin?\n\nFolder: {mod.path}"
+        if users:
+            text += (f"\n\nUsed by: {', '.join(users)}. A profile that uses it can't launch until you download the mod "
+                     "again or take it out of the profile.")
+        if not dialogs.confirm(self, "Remove mod", text):
+            return
+        if library.read_manifest(mod.path) is None or not move_to_trash(mod.path):
+            dialogs.show_error(self, "Could not remove the mod",
+                               f"The folder could not be moved to the Recycle Bin:\n{mod.path}\n\n"
+                               "Close any program that uses it, then try again.")
+        else:
+            self.status.emit(f"Moved {title} to the Recycle Bin.")
+        self.refresh_library()
         self.changed.emit()
 
     def open_selected_folder(self) -> None:

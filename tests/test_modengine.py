@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import tomllib
 from pathlib import Path
 
@@ -110,35 +111,35 @@ def mod_dir(tmp_path: Path) -> Path:
 
 
 def test_prepare_launch_writes_generated_config_and_builds_command(paths: AppPaths, me2: Path, mod_dir: Path) -> None:
-    plan = prepare_launch(Profile(name="p", mod_folders=[str(mod_dir)], save_slot="modded"), Settings(me2_launcher_path=str(me2)), paths)
+    plan = prepare_launch(Profile(name="p", mod_folders=[str(mod_dir)], save_slot="modded", loader="me2"), Settings(me2_launcher_path=str(me2)), paths)
     assert plan.config_path == paths.data_dir / "generated" / CONFIG_FILENAME
     assert tomllib.loads(plan.config_path.read_text(encoding="utf-8"))["extension"]["mod_loader"]["mods"][0]["path"] == str(mod_dir)
     assert plan.command == [str(me2), "-t", "ds3", "-c", str(plan.config_path)]
     assert plan.cwd == me2.parent
-    assert plan.warnings == []
+    assert len(plan.warnings) == 1 and "can't block online play" in plan.warnings[0]
 
 
 def test_prepare_launch_never_touches_the_users_own_me2_config(paths: AppPaths, me2: Path, mod_dir: Path) -> None:
     theirs = me2.parent / CONFIG_FILENAME
     theirs.write_text("# my seamless coop setup\nexternal_dlls = ['x']\n")
-    prepare_launch(Profile(name="p", mod_folders=[str(mod_dir)], save_slot="modded"), Settings(me2_launcher_path=str(me2)), paths)
+    prepare_launch(Profile(name="p", mod_folders=[str(mod_dir)], save_slot="modded", loader="me2"), Settings(me2_launcher_path=str(me2)), paths)
     assert theirs.read_text() == "# my seamless coop setup\nexternal_dlls = ['x']\n"
 
 
 def test_prepare_launch_requires_a_configured_launcher(paths: AppPaths) -> None:
     with pytest.raises(ModEngineError, match="launcher"):
-        prepare_launch(Profile(name="p"), Settings(), paths)
+        prepare_launch(Profile(name="p", loader="me2"), Settings(), paths)
 
 
 def test_prepare_launch_requires_the_launcher_file_to_exist(paths: AppPaths, tmp_path: Path) -> None:
     with pytest.raises(ModEngineError, match="not found"):
-        prepare_launch(Profile(name="p"), Settings(me2_launcher_path=str(tmp_path / "nope.exe")), paths)
+        prepare_launch(Profile(name="p", loader="me2"), Settings(me2_launcher_path=str(tmp_path / "nope.exe")), paths)
 
 
 def test_prepare_launch_refuses_when_a_mod_folder_is_missing_and_writes_nothing(paths: AppPaths, me2: Path, tmp_path: Path) -> None:
     gone = tmp_path / "gone"
     with pytest.raises(ModEngineError, match="gone"):
-        prepare_launch(Profile(name="p", mod_folders=[str(gone)]), Settings(me2_launcher_path=str(me2)), paths)
+        prepare_launch(Profile(name="p", mod_folders=[str(gone)], loader="me2"), Settings(me2_launcher_path=str(me2)), paths)
     assert not (paths.data_dir / "generated").exists()
 
 
@@ -146,7 +147,7 @@ def test_prepare_launch_passes_game_path_exe_when_game_folder_configured(paths: 
     game = tmp_path / "Game"
     game.mkdir()
     (game / GAME_EXE_NAME).write_bytes(b"MZ")
-    plan = prepare_launch(Profile(name="p"), Settings(me2_launcher_path=str(me2), game_path=str(game)), paths)
+    plan = prepare_launch(Profile(name="p", loader="me2"), Settings(me2_launcher_path=str(me2), game_path=str(game)), paths)
     assert plan.command[-2:] == ["--game-path", str(game / GAME_EXE_NAME)]
 
 
@@ -154,30 +155,30 @@ def test_prepare_launch_rejects_a_game_folder_without_the_exe(paths: AppPaths, m
     game = tmp_path / "Game"
     game.mkdir()
     with pytest.raises(ModEngineError, match=GAME_EXE_NAME):
-        prepare_launch(Profile(name="p"), Settings(me2_launcher_path=str(me2), game_path=str(game)), paths)
+        prepare_launch(Profile(name="p", loader="me2"), Settings(me2_launcher_path=str(me2), game_path=str(game)), paths)
 
 
 def test_online_profile_with_mods_gets_a_soft_ban_warning(paths: AppPaths, me2: Path, mod_dir: Path) -> None:
-    plan = prepare_launch(Profile(name="p", mod_folders=[str(mod_dir)], offline=False, save_slot="modded"), Settings(me2_launcher_path=str(me2)), paths)
+    plan = prepare_launch(Profile(name="p", mod_folders=[str(mod_dir)], offline=False, save_slot="modded", loader="me2"), Settings(me2_launcher_path=str(me2)), paths)
     assert len(plan.warnings) == 1 and "soft-ban" in plan.warnings[0]
 
 
 def test_online_profile_without_mods_has_no_warning(paths: AppPaths, me2: Path) -> None:
-    plan = prepare_launch(Profile(name="p", offline=False), Settings(me2_launcher_path=str(me2)), paths)
+    plan = prepare_launch(Profile(name="p", offline=False, loader="me2"), Settings(me2_launcher_path=str(me2)), paths)
     assert plan.warnings == []
 
 
 # ---------- start ----------
 
 def test_start_runs_the_command_in_the_launcher_directory(paths: AppPaths, me2: Path) -> None:
-    plan = prepare_launch(Profile(name="p"), Settings(me2_launcher_path=str(me2)), paths)
+    plan = prepare_launch(Profile(name="p", loader="me2"), Settings(me2_launcher_path=str(me2)), paths)
     calls = []
     start(plan, popen=lambda cmd, **kw: calls.append((cmd, kw)) or object())
-    assert calls == [(plan.command, {"cwd": str(plan.cwd)})]
+    assert calls == [(plan.command, {"cwd": str(plan.cwd), "env": dict(os.environ), "close_fds": True})]
 
 
 def test_start_wraps_os_errors(paths: AppPaths, me2: Path) -> None:
-    plan = prepare_launch(Profile(name="p"), Settings(me2_launcher_path=str(me2)), paths)
+    plan = prepare_launch(Profile(name="p", loader="me2"), Settings(me2_launcher_path=str(me2)), paths)
 
     def boom(*a, **k):
         raise OSError("blocked by antivirus")

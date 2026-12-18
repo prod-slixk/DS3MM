@@ -12,11 +12,12 @@ pytest.importorskip("PySide6")
 from PySide6.QtCore import Qt, QUrl  # noqa: E402
 from PySide6.QtWidgets import QInputDialog, QLabel, QProgressBar  # noqa: E402
 
+from ds3modmanager.core import library  # noqa: E402
 from ds3modmanager.core.download_manager import DownloadManagerError, JobSnapshot, JobState  # noqa: E402
 from ds3modmanager.core.library import MANIFEST_NAME  # noqa: E402
 from ds3modmanager.core.profiles import Profile  # noqa: E402
 from ds3modmanager.ui import mods_tab  # noqa: E402
-from ds3modmanager.ui.mods_tab import DLL_NOTE, HOW_TO, STATE_LABELS, UNKNOWN_NOTE, ModsTab, progress_view  # noqa: E402
+from ds3modmanager.ui.mods_tab import HOW_TO, STATE_LABELS, UNKNOWN_NOTE, ModsTab, progress_view  # noqa: E402
 
 FINISHED = {JobState.INSTALLED, JobState.INSTALLER_SAVED, JobState.FAILED, JobState.CANCELLED}
 MARKUP = "<b>Cinders</b><img src='file:///x'>"
@@ -260,9 +261,9 @@ def test_library_rows_show_the_manifest_as_plain_cells(tab: ModsTab) -> None:
     tab.refresh()
     rows = sorted([tab.library_table.item(r, c).text() for c in range(5)] for r in range(3))
     assert rows == sorted([
-        [MARKUP, "2.0", "Loose", "310", "310-1"],
+        [MARKUP, "2.0", "Game files", "310", "310-1"],
         ["Mod 311", "1.0", "DLL mod", "311", "311-1"],
-        ["Mod 312", "1.0", "Unknown", "312", "312-1"],
+        ["Mod 312", "1.0", "Not a mod", "312", "312-1"],
     ])
 
 
@@ -274,16 +275,71 @@ def select_mod(tab: ModsTab, mod_id: int) -> None:
     raise AssertionError(f"mod {mod_id} is not listed")
 
 
-@pytest.mark.parametrize("kind, note", [("dll", DLL_NOTE), ("unknown", UNKNOWN_NOTE)])
-def test_dll_and_unknown_mods_cannot_be_added_to_a_profile(tab: ModsTab, kind: str, note: str, monkeypatch) -> None:
+def test_a_download_that_is_not_a_mod_cannot_be_added_to_a_profile(tab: ModsTab, monkeypatch) -> None:
     tab.ctx.profiles.create(Profile(name="Modded"))
-    install_fake(tab, 310, kind=kind)
+    install_fake(tab, 310, kind="unknown")
     tab.refresh()
     select_mod(tab, 310)
-    assert not tab.add_btn.isEnabled() and note in tab.mod_note_label.text()
+    assert not tab.add_btn.isEnabled() and UNKNOWN_NOTE in tab.mod_note_label.text()
     monkeypatch.setattr(mods_tab, "choose_profile", lambda *_a: "Modded")
     tab.add_selected_to_profile()  # even a direct call adds nothing
     assert tab.ctx.profiles.get("Modded").mod_folders == []
+
+
+@pytest.mark.parametrize("loader, hint", [("me3", False), ("me2", True)])
+def test_a_dll_mod_can_be_added_and_mod_engine_2_profiles_are_pointed_to_me3(tab: ModsTab, monkeypatch, loader, hint) -> None:
+    tab.ctx.profiles.create(Profile(name="Modded", save_slot="modded", loader=loader))
+    folder = install_fake(tab, 310, kind="dll")
+    tab.refresh()
+    select_mod(tab, 310)
+    monkeypatch.setattr(mods_tab, "choose_profile", lambda *_a: "Modded")
+    seen = statuses_of(tab)
+    tab.add_btn.click()
+    assert tab.ctx.profiles.get("Modded").mod_folders == [str(folder)]
+    assert ("set its mod loader to me3" in seen[-1]) is hint
+
+
+def test_an_outdated_dll_note_is_replaced(tab: ModsTab) -> None:
+    old = next(iter(library._OUTDATED_NOTES))
+    install_fake(tab, 310, kind="dll", notes=[old])
+    tab.refresh()
+    select_mod(tab, 310)
+    assert tab.mod_note_label.text() == library.DLL_MOD_NOTE
+
+
+# ----- removing -----
+
+
+def test_remove_moves_the_folder_to_the_recycle_bin_after_asking(tab: ModsTab, monkeypatch, dialog_log) -> None:
+    folder = install_fake(tab, 310, name="Cinders")
+    tab.ctx.profiles.create(Profile(name="Modded", mod_folders=[str(folder)], save_slot="modded"))
+    tab.refresh()
+    select_mod(tab, 310)
+    trashed: list[Path] = []
+
+    def trash(path: Path) -> bool:
+        trashed.append(path)
+        path.rename(path.with_name(".gone"))
+        return True
+
+    monkeypatch.setattr(mods_tab, "move_to_trash", trash)
+    dialog_log.answer = False
+    tab.remove_btn.click()
+    assert trashed == [] and folder.is_dir()
+    dialog_log.answer = True
+    tab.remove_btn.click()
+    assert trashed == [folder] and tab.library_table.rowCount() == 0
+    assert "Recycle Bin" in dialog_log.confirms[-1] and "Used by: Modded" in dialog_log.confirms[-1]
+    assert tab.ctx.profiles.get("Modded").mod_folders == [str(folder)]
+
+
+def test_a_failed_removal_is_reported(tab: ModsTab, monkeypatch, dialog_log) -> None:
+    folder = install_fake(tab, 310)
+    tab.refresh()
+    select_mod(tab, 310)
+    monkeypatch.setattr(mods_tab, "move_to_trash", lambda _p: False)
+    tab.remove_btn.click()
+    assert folder.is_dir() and "could not be moved" in dialog_log.errors[0][1]
 
 
 def test_add_to_profile_appends_the_folder_once_and_saves(tab: ModsTab, monkeypatch, dialog_log) -> None:

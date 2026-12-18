@@ -364,3 +364,50 @@ def test_cleanup_does_nothing_if_the_work_dir_is_a_junction(mods_dir: Path, tmp_
 
 def test_cleanup_with_nothing_there(tmp_path: Path) -> None:
     assert cleanup_stale(tmp_path / "nothing") == 0
+
+
+# ----- mods that need more than their root (me3) -----
+
+
+def lay(root: Path, *files: str) -> Path:
+    for name in files:
+        path = root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"x")
+    return root
+
+
+def test_a_mod_with_an_me3_profile_is_installed_complete(staging: Path, mods_dir: Path, paths: AppPaths, settings: Settings) -> None:
+    """The Blades of Ashina: the profile sits beside the mod folder and used to be lost."""
+    lay(staging, "BladesOfAshina/param/a.dcx", "BladesOfAshina/natives/HoodiePatcher.ini")
+    (staging / "BladesOfAshina.me3").write_text(
+        '[[packages]]\npath = "BladesOfAshina"\n[[natives]]\npath = "BladesOfAshina/natives/HoodiePatcher.dll"\n')
+    layout = analyze(staging)
+    assert layout.kind == "loose" and layout.roots == (".",) and layout.whole
+    mod = install(staging, layout, None, mods_dir, ModMeta(572, 8525, "Ashina"), paths=paths, settings=settings)
+    assert (mod.path / "BladesOfAshina.me3").is_file()
+    contents = library.modfiles.read_mod(mod.path)
+    assert contents.packages == (mod.path / "BladesOfAshina",)
+    assert [d.path for d in contents.missing] == [mod.path / "BladesOfAshina" / "natives" / "HoodiePatcher.dll"]
+
+
+def test_dlls_beside_the_root_are_kept_and_the_other_versions_are_not(
+        staging: Path, mods_dir: Path, paths: AppPaths, settings: Settings) -> None:
+    lay(staging, "Pack/Easy/parts/a.dcx", "Pack/Hard/parts/a.dcx", "Pack/Helper.dll", "dinput8.dll")
+    layout = analyze(staging)
+    assert layout.roots == ("Pack/Easy", "Pack/Hard") and layout.whole
+    mod = install(staging, layout, "Pack/Hard", mods_dir, ModMeta(1, 2, "Pack"), paths=paths, settings=settings)
+    assert sorted(p.name for p in (mod.path / "Pack").iterdir()) == ["Hard", "Helper.dll"]
+    assert not (mod.path / "dinput8.dll").exists() and mod.root == "Pack/Hard"
+    contents = library.modfiles.read_mod(mod.path)
+    assert contents.packages == (mod.path / "Pack" / "Hard",) and [d.name for d in contents.natives] == ["Helper.dll"]
+
+
+def test_a_mod_that_bundles_mod_engine_2_is_still_unwrapped(staging: Path) -> None:
+    lay(staging, "mod/parts/a.dcx", "modengine2/bin/modengine2.dll", "modengine2/bin/lua.dll", "modengine2_launcher.exe")
+    assert analyze(staging).roots == ("mod",) and not analyze(staging).whole
+
+
+def test_a_save_file_download_is_named_as_one(staging: Path) -> None:
+    layout = analyze(lay(staging, "DS30000.sl2"))
+    assert layout.kind == "unknown" and layout.notes == (library.SAVE_FILE_NOTE,)

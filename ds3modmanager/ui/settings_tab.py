@@ -1,4 +1,4 @@
-"""Settings tab: game folder, Mod Engine 2 launcher, backup folder, SteamID64 override, mod library folder,
+"""Settings tab: game folder, me3, Mod Engine 2 launcher, backup folder, SteamID64 override, mod library folder,
 the Nexus API key, and which program opens Mod Manager Download (``nxm://``) links.
 
 The API key is only ever read from the password field, checked with Nexus off the GUI thread, then
@@ -17,16 +17,16 @@ from collections.abc import Callable
 from dataclasses import replace
 
 import shiboken6
-from PySide6.QtCore import QUrl, Signal
-from PySide6.QtGui import QDesktopServices, QPalette
+from PySide6.QtCore import Qt, QUrl, Signal
+from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
     QFileDialog,
     QFormLayout,
-    QGroupBox,
     QHBoxLayout,
     QLabel,
     QLineEdit,
     QPushButton,
+    QScrollArea,
     QVBoxLayout,
     QWidget,
 )
@@ -42,10 +42,12 @@ from ..core.config import (
     validate_backup_dir,
     validate_mods_dir,
 )
+from ..core.me3 import detect_me3_path
 from ..core.nexus import NexusAccount, NexusAccountClient, NexusError
 from ..core.nxm import HandlerRecord, NxmError
 from ..core.secrets import SecretError
-from . import dialogs
+from . import dialogs, theme
+from .chrome import Page, section
 from .explore_tab import _get_dispatcher, _plain_label
 
 Job = Callable[[], None]
@@ -60,7 +62,6 @@ DOWNLOADS_ACTIVE_TEXT = (
     "Downloads are in progress or waiting for a choice in the Mods tab. Finish or cancel them before "
     "changing the mod library folder."
 )
-_ERROR_STYLE = "color: #b3261e;"
 
 
 def open_url(url: str) -> bool:
@@ -131,7 +132,7 @@ def _key_job(dispatcher, tab_ref: weakref.ref, generation: int, key: str) -> Job
     return job
 
 
-class SettingsTab(QWidget):
+class SettingsTab(Page):
     settings_changed = Signal()
     status = Signal(str)
 
@@ -151,19 +152,23 @@ class SettingsTab(QWidget):
         self._account: NexusAccount | None = None  # validated this session
 
         self.game_edit = QLineEdit()
+        self.me3_edit = QLineEdit()
         self.me2_edit = QLineEdit()
         self.backup_edit = QLineEdit()
         self.mods_edit = QLineEdit()
         self.steam_edit = QLineEdit()
         self.detected_label = QLabel()
         self.game_edit.setPlaceholderText(r"...\steamapps\common\DARK SOULS III\Game")
-        self.me2_edit.setPlaceholderText("modengine2_launcher.exe")
+        self.me3_edit.setPlaceholderText("me3.exe")
+        self.me2_edit.setPlaceholderText("modengine2_launcher.exe (only for profiles that use Mod Engine 2)")
         self.backup_edit.setPlaceholderText("Leave blank to use the default backup folder")
         self.mods_edit.setPlaceholderText(f"Leave blank to use the default: {ctx.paths.default_mods_dir}")
         self.steam_edit.setPlaceholderText("Leave blank to auto-detect")
 
         form = QFormLayout()
+        form.setLabelAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
         form.addRow("Game folder:", self._row(self.game_edit, ("Browse…", self.browse_game), ("Auto-detect", self.autodetect_game)))
+        form.addRow("me3:", self._row(self.me3_edit, ("Browse…", self.browse_me3), ("Auto-detect", self.autodetect_me3)))
         form.addRow("Mod Engine 2 launcher:", self._row(self.me2_edit, ("Browse…", self.browse_me2)))
         form.addRow("Backup folder:", self._row(self.backup_edit, ("Browse…", self.browse_backup)))
         form.addRow("Mod library folder:", self._row(self.mods_edit, ("Browse…", self.browse_mods)))
@@ -187,8 +192,7 @@ class SettingsTab(QWidget):
         key_row.addWidget(self.save_key_btn)
         key_row.addWidget(self.remove_key_btn)
         key_row.addWidget(self.get_key_btn)
-        account_box = QGroupBox("Nexus Mods account")
-        account_layout = QVBoxLayout(account_box)
+        account_box, account_layout = section("Nexus Mods account")
         account_layout.addLayout(key_row)
         account_layout.addWidget(self.account_label)
         self.key_edit.returnPressed.connect(self.save_key)
@@ -201,25 +205,33 @@ class SettingsTab(QWidget):
         self.register_btn = QPushButton("Use DS3 Mod Manager for these links")
         self.restore_btn = QPushButton("Restore previous app")
         self.register_note = _plain_label(NOT_FROZEN_NOTE)
-        self.register_note.setForegroundRole(QPalette.ColorRole.PlaceholderText)
+        theme.set_role(self.register_note, "quiet")
         link_buttons = QHBoxLayout()
         link_buttons.addWidget(self.register_btn)
         link_buttons.addWidget(self.restore_btn)
         link_buttons.addStretch(1)
-        links_box = QGroupBox("Mod Manager Download links")
-        links_layout = QVBoxLayout(links_box)
+        links_box, links_layout = section("Mod Manager Download links")
         links_layout.addWidget(self.handler_label)
         links_layout.addLayout(link_buttons)
         links_layout.addWidget(self.register_note)
         self.register_btn.clicked.connect(self.register_links)
         self.restore_btn.clicked.connect(self.restore_links)
 
-        layout = QVBoxLayout(self)
-        layout.addLayout(form)
-        layout.addWidget(save_btn)
-        layout.addWidget(account_box)
-        layout.addWidget(links_box)
-        layout.addStretch(1)
+        tools_box, tools_layout = section("Game and tools")
+        tools_layout.addLayout(form)
+        tools_layout.addSpacing(6)
+        tools_layout.addWidget(save_btn, 0, Qt.AlignmentFlag.AlignLeft)
+        content = QWidget()
+        column = QVBoxLayout(content)
+        column.setContentsMargins(0, 0, 12, 0)
+        column.setSpacing(14)
+        for box in (tools_box, account_box, links_box):
+            column.addWidget(box)
+        column.addStretch(1)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setWidget(content)
+        self.page_layout("Settings").addWidget(scroll, 1)
         self.refresh()
 
     @staticmethod
@@ -239,6 +251,7 @@ class SettingsTab(QWidget):
     def refresh(self) -> None:
         s = self.ctx.settings
         self.game_edit.setText(s.game_path or "")
+        self.me3_edit.setText(s.me3_path or "")
         self.me2_edit.setText(s.me2_launcher_path or "")
         self.backup_edit.setText(s.backup_dir or "")
         self.mods_edit.setText(s.mods_dir or "")
@@ -264,6 +277,7 @@ class SettingsTab(QWidget):
         # Validate against the settings as they will be, so a new backup folder and a new mod library
         # folder are checked against each other.
         new = replace(s, game_path=self.game_edit.text().strip() or None,
+                      me3_path=self.me3_edit.text().strip() or None,
                       me2_launcher_path=self.me2_edit.text().strip() or None,
                       backup_dir=backup, mods_dir=mods, steam_id=steam)
         if _norm_path(new.effective_mods_dir(paths)) != _norm_path(s.effective_mods_dir(paths)) and self._downloads_active():
@@ -282,12 +296,12 @@ class SettingsTab(QWidget):
                 dialogs.show_error(self, "Invalid mod library folder", str(exc))
                 return
         old = replace(s)
-        s.game_path, s.me2_launcher_path = new.game_path, new.me2_launcher_path
+        s.game_path, s.me3_path, s.me2_launcher_path = new.game_path, new.me3_path, new.me2_launcher_path
         s.backup_dir, s.mods_dir, s.steam_id = backup, mods, steam
         try:
             save_settings(paths, s)
         except OSError as exc:
-            s.game_path, s.me2_launcher_path = old.game_path, old.me2_launcher_path
+            s.game_path, s.me3_path, s.me2_launcher_path = old.game_path, old.me3_path, old.me2_launcher_path
             s.backup_dir, s.mods_dir, s.steam_id = old.backup_dir, old.mods_dir, old.steam_id
             dialogs.show_error(self, "Could not save settings", str(exc))
             return
@@ -308,6 +322,19 @@ class SettingsTab(QWidget):
         else:
             self.game_edit.setText(str(found))
 
+    def browse_me3(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(self, "Select me3.exe", self.me3_edit.text(), "me3 (me3.exe);;All files (*)")
+        if path:
+            self.me3_edit.setText(os.path.normpath(path))
+
+    def autodetect_me3(self) -> None:
+        found = detect_me3_path()
+        if found is None:
+            dialogs.show_info(self, "Not found", "Could not find me3 on this computer. Use Browse… to select me3.exe "
+                                                 "(it is in the 'bin' folder of the me3 download).")
+        else:
+            self.me3_edit.setText(str(found))
+
     def browse_me2(self) -> None:
         path, _ = QFileDialog.getOpenFileName(self, "Select modengine2_launcher.exe", self.me2_edit.text(), "Executable (*.exe);;All files (*)")
         if path:
@@ -327,7 +354,7 @@ class SettingsTab(QWidget):
     # ----- Nexus API key -----
 
     def _show_account(self, error: str | None = None) -> None:
-        self.account_label.setStyleSheet(_ERROR_STYLE if error else "")
+        theme.set_role(self.account_label, "problem" if error else "")
         if error:
             self.account_label.setText(error)
         elif self._checking_key:
