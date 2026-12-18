@@ -80,4 +80,4 @@ pip install pyinstaller
 pyinstaller ds3modmanager.spec
 ```
 
-The result is in `dist\DS3ModManager\`. Not yet tested on a real Windows machine.
+The result is in `dist\DS3ModManager\`. Built and launched on Windows 11 (Python 3.12, PySide6 6.12, PyInstaller 6.22).

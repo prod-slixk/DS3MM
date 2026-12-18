@@ -1,8 +1,10 @@
 # PyInstaller spec for DS3 Mod Manager (v1.1, optional).  Build with:  pyinstaller ds3modmanager.spec
-# Windowed one-folder build. Not yet tested on a real Windows machine.
+# Windowed one-folder build. Built and launched on Windows 11 (Python 3.12, PySide6 6.12, PyInstaller 6.22).
+# The entry script is the launcher run_ds3modmanager.py, not ds3modmanager/app.py: frozen as a top-level script,
+# app.py's relative imports fail ("no known parent package"), so the launcher imports it as part of the package.
 
 a = Analysis(
-    ["ds3modmanager/app.py"],
+    ["run_ds3modmanager.py"],
     pathex=["."],
     binaries=[],
     datas=[],
