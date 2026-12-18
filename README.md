@@ -1,12 +1,13 @@
 # DS3 Mod Manager
 
-A small Windows desktop app for **Dark Souls III** that does two things:
+A small Windows desktop app for **Dark Souls III** that does three things:
 
 1. **Mod profiles** — named sets of mod folders, switchable, launched through [Mod Engine 2](https://github.com/soulsmods/ModEngine2).
 2. **Safe save swapping** — keeps a *vanilla* (online) save and a *modded* (offline) save and swaps the live one between them, backing up first every time.
+3. **Explore Nexus** — browse and search Dark Souls III mods on [Nexus Mods](https://www.nexusmods.com/darksouls3) (read-only; downloads happen on nexusmods.com).
 
 > **Modded profiles launch OFFLINE. Never go online on a modded save — soft-ban risk.**
-> This app does not touch Easy Anti-Cheat or the network and has no ban-evasion logic. The "offline" flag on a profile is a reminder, not enforcement: start the game offline yourself.
+> This app does not touch Easy Anti-Cheat and has no ban-evasion logic. It goes online only when you use the **Explore Nexus** tab, which reads public mod listings from the Nexus Mods API without an API key. The "offline" flag on a profile is a reminder, not enforcement: start the game offline yourself.
 
 ## Requirements
 
@@ -58,20 +59,32 @@ Things to know:
 - The generated config contains only the profile's mods. Extra ME2 settings you may have in your own config (for example `external_dlls` for Seamless Coop) are not carried over.
 - `-t ds3` is inferred from the ME2 release's `launchmod_darksouls3.bat` / `config_darksouls3.toml`. If your launcher rejects it, check that bundled `.bat` for the flag it uses and change `GAME_TYPE` in `ds3modmanager/core/modengine.py`.
 
+## Explore Nexus
+
+The **Explore Nexus** tab lists Dark Souls III mods from Nexus Mods: name, author, endorsements, downloads and last update, with a details panel (thumbnail, version, category, dates, summary). Search by name and sort by *Most endorsed*, *Most downloaded*, *Recently updated* or *Newest*; results come 20 at a time with **Previous** / **Next**.
+
+- Mods marked as adult content are hidden.
+- It is browse-only. **Open on Nexus** opens the mod's page in your browser; downloading and installing happen there. (The Nexus Mods API only gives download links to Premium accounts, and this app uses no account or API key.)
+- Requests are made only on your action: the first time you open the tab, Search, a sort change, Previous / Next, and selecting a mod (for its thumbnail). There is no background polling or prefetching, and nothing is sent when the app starts. Requests identify the app with `Application-Name` / `Application-Version` headers.
+- Mod names and summaries are shown as plain text, never as HTML.
+
+If you distribute this app publicly, register it with Nexus Mods as their [API Acceptable Use Policy](https://help.nexusmods.com/article/114-api-acceptable-use-policy) asks.
+
 ## Layout
 
 ```
 ds3modmanager/
   app.py            entry point
   context.py        wires settings + managers together
-  core/             pure Python, no Qt: config, saves, profiles, modengine, _fs
-  ui/               PySide6: main_window, profiles_tab, saves_tab, settings_tab, dialogs
-tests/              pytest (core + headless UI)
+  core/             pure Python, no Qt: config, saves, profiles, modengine, nexus (Nexus Mods API client), _fs
+  ui/               PySide6: main_window, profiles_tab, saves_tab, settings_tab, explore_tab, dialogs
+run_ds3modmanager.py  PyInstaller entry script
+tests/              pytest (core + headless UI; they never use the network)
 ```
 
 ## Out of scope (v1)
 
-A managed mod library, Nexus integration, load-order conflict detection, auto-update, original `dinput8` ME2, and swapping DS3's own `.sl2.bak` file.
+A managed mod library, Nexus downloads or installs, load-order conflict detection, auto-update, original `dinput8` ME2, and swapping DS3's own `.sl2.bak` file.
 
 ## Build an .exe (optional)
 
