@@ -173,3 +173,50 @@ def test_detect_steam_id_rejects_sneaky_overrides(paths: AppPaths, bad: str) -> 
     else:
         with pytest.raises(ConfigError, match="SteamID64"):
             detect_steam_id(paths, override=bad)
+
+
+# ---------- backup folder validation (review findings 5 and 6) ----------
+
+from ds3modmanager.core.config import validate_backup_dir  # noqa: E402
+
+
+def test_backup_dir_must_be_absolute(paths: AppPaths) -> None:
+    with pytest.raises(ConfigError, match="absolute"):
+        validate_backup_dir(paths, "backups")
+    with pytest.raises(ConfigError, match="absolute"):
+        validate_backup_dir(paths, "  ")
+
+
+@pytest.mark.parametrize(
+    "where",
+    ["save_root", "save_child", "slots", "slot_child", "data_dir", "appdata_root", "profiles", "generated"],
+)
+def test_backup_dir_may_not_overlap_saves_or_app_data(paths: AppPaths, where: str) -> None:
+    bad = {
+        "save_root": paths.ds3_save_root,
+        "save_child": paths.ds3_save_root / "76561198000000001",
+        "slots": paths.slots_dir,
+        "slot_child": paths.slots_dir / "vanilla",
+        "data_dir": paths.data_dir,
+        "appdata_root": paths.appdata,  # contains the save folder and the app's own data
+        "profiles": paths.profiles_dir,
+        "generated": paths.data_dir / "generated",
+    }[where]
+    with pytest.raises(ConfigError, match="overlap|inside|contain"):
+        validate_backup_dir(paths, str(bad))
+
+
+def test_backup_dir_accepts_ordinary_locations(paths: AppPaths, tmp_path: Path) -> None:
+    assert validate_backup_dir(paths, str(tmp_path / "elsewhere")) == tmp_path / "elsewhere"
+    mine = paths.data_dir / "my backups"
+    assert validate_backup_dir(paths, str(mine)) == mine
+    assert validate_backup_dir(paths, str(paths.default_backups_dir)) == paths.default_backups_dir
+
+
+def test_load_settings_drops_an_invalid_backup_dir_but_keeps_everything_else(paths: AppPaths) -> None:
+    paths.settings_file.parent.mkdir(parents=True, exist_ok=True)
+    paths.settings_file.write_text(json.dumps({"backup_dir": "relative/path", "game_path": "/g"}), encoding="utf-8")
+    loaded = load_settings(paths)
+    assert loaded.backup_dir is None
+    assert loaded.game_path == "/g"
+    assert loaded.effective_backup_dir(paths) == paths.default_backups_dir

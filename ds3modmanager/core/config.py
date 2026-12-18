@@ -9,7 +9,7 @@ import json
 import os
 import re
 from dataclasses import asdict, dataclass, fields
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Iterable, Mapping
 
 from ._fs import atomic_write_text
@@ -79,6 +79,38 @@ class Settings:
         return Path(self.backup_dir) if self.backup_dir else paths.default_backups_dir
 
 
+def _norm(path: str | Path) -> str:
+    return os.path.normcase(os.path.realpath(str(path)))
+
+
+def _within(child: str, parent: str) -> bool:
+    return child == parent or child.startswith(parent.rstrip(os.sep) + os.sep)
+
+
+def validate_backup_dir(paths: AppPaths, value: str) -> Path:
+    """The backup folder must be absolute and must not overlap the save folder or the app's own data.
+
+    A backup folder that is, contains or sits inside the live save folder or a slot folder would let
+    backups be mistaken for saves (and overwritten). The default ``<data_dir>/backups`` and other
+    subfolders of the data dir are fine. (The data dir itself and its ancestors are rejected too:
+    they contain the slots, profiles and save folders checked below.)
+    """
+    text = (value or "").strip()
+    if not text or not (PureWindowsPath(text).is_absolute() or PurePosixPath(text).is_absolute()):
+        raise ConfigError(f"The backup folder must be an absolute path (got {value!r}).")
+    candidate = _norm(text)
+    off_limits = {
+        "the Dark Souls III save folder": _norm(paths.ds3_save_root),
+        "the save slots folder": _norm(paths.slots_dir),
+        "the profiles folder": _norm(paths.profiles_dir),
+        "the generated config folder": _norm(paths.data_dir / "generated"),
+    }
+    for label, zone in off_limits.items():
+        if _within(candidate, zone) or _within(zone, candidate):
+            raise ConfigError(f"The backup folder may not overlap {label} ({zone}): it is inside, equal to or contains it.")
+    return Path(text)
+
+
 def load_settings(paths: AppPaths) -> Settings:
     """Load settings, or defaults if absent.
 
@@ -97,7 +129,25 @@ def load_settings(paths: AppPaths) -> Settings:
         return Settings()
     known = {fld.name for fld in fields(Settings)}
     clean = {k: v for k, v in raw.items() if k in known and (v is None or isinstance(v, str))}
+    if clean.get("backup_dir") is not None:
+        try:
+            validate_backup_dir(paths, clean["backup_dir"])
+        except ConfigError:
+            clean["backup_dir"] = None  # an unsafe value from a hand-edited file falls back to the default
     return Settings(**clean)
+
+
+def read_live_slot(paths: AppPaths) -> str | None:
+    """The live slot as recorded on disk, with no side effects (never moves files aside).
+
+    A missing, unreadable or malformed record means "unknown", i.e. None.
+    """
+    try:
+        raw = json.loads(paths.settings_file.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    value = raw.get("live_slot") if isinstance(raw, dict) else None
+    return value if isinstance(value, str) else None
 
 
 def save_settings(paths: AppPaths, settings: Settings) -> None:

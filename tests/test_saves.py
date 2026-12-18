@@ -17,6 +17,7 @@ STEAM = "76561198000000001"
 V0 = b"VANILLA-CHARACTER-LV10|" * 400
 V1 = b"VANILLA-CHARACTER-LV35|" * 410  # vanilla after some play
 M0 = b"MODDED-CHARACTER-LV80|" * 390
+M1 = b"MODDED-CHARACTER-LV91|" * 395  # modded after some play
 
 
 class FakeClock:
@@ -379,17 +380,117 @@ def test_failure_anywhere_in_swap_leaves_live_intact_and_loses_nothing(
     assert_slots_intact(seeded)
 
 
-def test_failure_recording_the_new_slot_still_loses_nothing(seeded: Env, monkeypatch: pytest.MonkeyPatch) -> None:
-    def boom(*a, **k):
-        raise OSError("settings disk error")
+def _fail_settings_writes_from(mp: pytest.MonkeyPatch, nth: int) -> None:
+    """Make the nth and every later settings write fail (1 = the very first write after this call)."""
+    real = saves.save_settings
+    calls = {"n": 0}
 
-    monkeypatch.setattr(saves, "save_settings", boom)
-    with pytest.raises(SaveError, match="could not be recorded"):
+    def fake(paths, settings):
+        calls["n"] += 1
+        if calls["n"] >= nth:
+            raise OSError("settings disk error")
+        return real(paths, settings)
+
+    mp.setattr(saves, "save_settings", fake)
+
+
+def test_failure_recording_the_new_slot_still_loses_nothing(seeded: Env, monkeypatch: pytest.MonkeyPatch) -> None:
+    _fail_settings_writes_from(monkeypatch, 2)  # the "swap is starting" marker lands; the final record fails
+    with pytest.raises(saves.SwapRecordError, match="could not be recorded"):
         seeded.mgr.swap_to("modded")
     monkeypatch.undo()
     assert seeded.live.read_bytes() == M0
     assert {V0, V1, M0} <= set(seeded.all_contents())
     assert_slots_intact(seeded)
+
+
+def test_failed_final_record_leaves_the_slot_unknown_on_disk_never_stale(seeded: Env, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Review finding 1: after a restart the app must not believe the live save is still 'vanilla'."""
+    _fail_settings_writes_from(monkeypatch, 2)
+    with pytest.raises(saves.SwapRecordError):
+        seeded.mgr.swap_to("modded")
+    monkeypatch.undo()
+
+    assert load_settings(seeded.paths).live_slot is None  # not the stale "vanilla"
+
+    restarted = SaveManager(seeded.paths, load_settings(seeded.paths), now=FakeClock())
+    restarted.swap_to("vanilla")  # unknown live slot: backs up, but does NOT store the modded save into vanilla
+    assert seeded.slot_file("vanilla").read_bytes() == V1
+    assert seeded.live.read_bytes() == V1
+    assert M0 in seeded.all_contents()
+
+
+def test_failing_to_write_the_swap_marker_aborts_before_touching_the_live_save(seeded: Env, monkeypatch: pytest.MonkeyPatch) -> None:
+    _fail_settings_writes_from(monkeypatch, 1)
+    with pytest.raises(SaveError) as info:
+        seeded.mgr.swap_to("modded")
+    assert not isinstance(info.value, saves.SwapRecordError)  # the save was NOT switched
+    monkeypatch.undo()
+    assert seeded.live.read_bytes() == V1
+    assert seeded.settings.live_slot == "vanilla"
+    assert load_settings(seeded.paths).live_slot == "vanilla"
+    assert {V0, V1, M0} <= set(seeded.all_contents())
+    assert seeded.temp_litter() == []
+
+
+def test_live_slot_is_reread_from_disk_so_a_stale_second_instance_cannot_mislabel(seeded: Env) -> None:
+    """Review finding 2: instance B was opened before instance A swapped."""
+    other = SaveManager(seeded.paths, load_settings(seeded.paths), now=FakeClock())  # B: believes live == vanilla
+    seeded.mgr.swap_to("modded")  # A swaps; V1 goes into the vanilla slot
+    seeded.set_live(M1)  # the user plays on the modded save
+
+    result = other.swap_to("modded")  # B must see that modded is already live
+
+    assert result.noop
+    assert seeded.live.read_bytes() == M1
+    assert seeded.slot_file("vanilla").read_bytes() == V1  # modded progress did not leak into vanilla
+
+
+def test_reload_live_slot_adopts_the_recorded_value_and_ignores_a_missing_file(env: Env) -> None:
+    env.settings.live_slot = "modded"  # in memory only: no settings.json exists yet
+    env.mgr.reload_live_slot()
+    assert env.settings.live_slot == "modded"
+    env.settings.live_slot = None
+    env.mgr.seed_slots()  # records live_slot = vanilla on disk
+    env.settings.live_slot = "something-else"
+    env.mgr.reload_live_slot()
+    assert env.settings.live_slot == "vanilla"
+
+
+def test_empty_live_save_is_never_stored_into_a_slot(seeded: Env) -> None:
+    """Review finding 4: a 0-byte live file must not replace a good slot copy."""
+    seeded.set_live(b"")
+    result = seeded.mgr.swap_to("modded")
+    assert result.store_back_skipped
+    assert seeded.slot_file("vanilla").read_bytes() == V0  # the good copy survived
+    assert seeded.live.read_bytes() == M0  # and the swap itself recovered the live file
+    assert_slots_intact(seeded)
+
+
+def test_empty_slot_is_refused_for_install_and_nothing_changes(seeded: Env) -> None:
+    seeded.slot_file("modded").write_bytes(b"")
+    with pytest.raises(SaveError, match="empty"):
+        seeded.mgr.swap_to("modded")
+    assert seeded.live.read_bytes() == V1
+    assert seeded.settings.live_slot == "vanilla"
+
+
+def test_seed_and_create_slot_refuse_an_empty_live_save(env: Env) -> None:
+    env.set_live(b"")
+    with pytest.raises(SaveError, match="empty"):
+        env.mgr.seed_slots()
+    with pytest.raises(SaveError, match="empty"):
+        env.mgr.create_slot("pvp")
+    assert env.mgr.list_slots() == []
+
+
+def test_restore_refuses_an_empty_backup(env: Env) -> None:
+    env.set_live(b"")
+    info = env.mgr.backup_live("empty")  # backing up is always allowed
+    env.set_live(V1)
+    with pytest.raises(SaveError, match="empty"):
+        env.mgr.restore_backup(info)
+    assert env.live.read_bytes() == V1
 
 
 # ---------- restore from backup ----------

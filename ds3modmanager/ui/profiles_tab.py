@@ -24,7 +24,7 @@ from ..context import AppContext
 from ..core.config import ConfigError
 from ..core.modengine import ModEngineError, prepare_launch, start
 from ..core.profiles import Profile, ProfileError
-from ..core.saves import SaveError
+from ..core.saves import SaveError, SwapRecordError
 from . import dialogs
 
 _ROLE = Qt.ItemDataRole.UserRole
@@ -309,6 +309,7 @@ class ProfilesTab(QWidget):
             dialogs.show_error(self, "Cannot launch", str(exc))
             return
 
+        ctx.saves.reload_live_slot()
         current = ctx.saves.current_slot
         target = profile.save_slot
         needs_swap = target is not None and not (current and current.casefold() == target.casefold())
@@ -328,6 +329,12 @@ class ProfilesTab(QWidget):
         if needs_swap:
             try:
                 ctx.saves.swap_to(target)
+            except SwapRecordError as exc:  # switched, but the settings write failed: do not start the game
+                dialogs.show_error(
+                    self, "Not launched — save switched but not recorded", f"{exc}\n\nThe game was not started."
+                )
+                self.changed.emit()
+                return
             except SaveError as exc:
                 dialogs.show_error(self, "Not launched — save switch failed", f"{exc}\n\nThe game was not started.")
                 self.changed.emit()

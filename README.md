@@ -37,8 +37,13 @@ python -m pytest
 - Every switch first takes a timestamped backup of the live save, then stores your in-progress play back into the slot you are leaving, then installs the target slot's save.
 - Copies are staged next to the destination, checked (size and SHA-256), then moved into place atomically. A failure at any step leaves the live save as it was.
 - Switching and restoring are refused while `DarkSoulsIII.exe` is running.
+- The "which slot is live" record is set to *unknown* just before the live file is replaced and to the new slot just after. If the app is killed mid-swap or settings can't be written, the Saves tab shows the save as not linked to a slot, and the next switch only takes a backup — it never stores your save into the wrong slot. The slot is re-read from disk before every switch.
+- An empty (0-byte) save is never copied into a slot, installed, or restored.
+- Only one window of the app can run at a time (a lock file in the data folder), so two windows can't disagree about the live slot.
 - The app **never deletes** backups or slots. They accumulate in `%APPDATA%\DS3ModManager\backups` (or the folder you choose in Settings). Clean up by hand when you want to.
 - Restoring a backup first snapshots the current live save, so a restore is itself undoable.
+
+The backup folder must be an absolute path outside the Dark Souls III save folder and the app's own `saves`, `profiles` and `generated` folders (the Settings tab refuses anything else, and an unsafe value in `settings.json` is ignored in favour of the default).
 
 Data lives in `%APPDATA%\DS3ModManager\`: `settings.json`, `profiles\*.json`, `saves\<slot>\`, `backups\`, and `generated\config_darksouls3.toml`.
 

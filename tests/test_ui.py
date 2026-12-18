@@ -16,7 +16,8 @@ pytest.importorskip("PySide6")
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
 from ds3modmanager.context import AppContext  # noqa: E402
-from ds3modmanager.core.config import AppPaths, load_settings  # noqa: E402
+from ds3modmanager.core import saves as saves_core  # noqa: E402
+from ds3modmanager.core.config import AppPaths, load_settings, save_settings  # noqa: E402
 from ds3modmanager.core.profiles import Profile, ProfileStore  # noqa: E402
 from ds3modmanager.core.saves import SaveManager  # noqa: E402
 from ds3modmanager.ui import dialogs, profiles_tab  # noqa: E402
@@ -307,6 +308,7 @@ def test_launch_skips_the_switch_when_the_slot_is_already_live(env: Env) -> None
     env.seed()
     env.set_slot_bytes("modded", M0)
     env.ctx.settings.live_slot = "modded"
+    save_settings(env.ctx.paths, env.ctx.settings)  # the real app always records it on disk
     env.live.write_bytes(V1)  # differs from the modded slot: a needless swap would overwrite it
     make_profile(env)
     tab = ProfilesTab(env.ctx)
@@ -442,3 +444,82 @@ def test_load_context_shares_one_settings_object_with_the_managers(paths: AppPat
     ctx = load_context(paths, steam_roots=[])
     assert ctx.saves.settings is ctx.settings
     assert ctx.profiles.settings is ctx.settings
+
+
+# ----- review fixes: stale state, honest error titles, single instance, backup folder -----
+
+
+def _fail_settings_writes_from(mp, nth: int) -> None:
+    real = saves_core.save_settings
+    calls = {"n": 0}
+
+    def fake(paths, settings):
+        calls["n"] += 1
+        if calls["n"] >= nth:
+            raise OSError("settings disk error")
+        return real(paths, settings)
+
+    mp.setattr(saves_core, "save_settings", fake)
+
+
+def test_switch_confirmation_uses_the_live_slot_recorded_on_disk(env: Env) -> None:
+    env.seed()  # this window believes the live save is vanilla
+    tab = SavesTab(env.ctx)
+    other = load_settings(env.ctx.paths)  # another window switched to modded meanwhile
+    other.live_slot = "modded"
+    save_settings(env.ctx.paths, other)
+    env.answer["v"] = False
+    select_slot(tab, "vanilla")
+    tab.switch_btn.click()
+    assert "from: modded" in env.confirms[0]
+
+
+def test_switch_record_failure_is_not_reported_as_untouched(env: Env, monkeypatch) -> None:
+    env.seed()
+    env.set_slot_bytes("modded", M0)
+    env.live.write_bytes(V1)
+    tab = SavesTab(env.ctx)
+    select_slot(tab, "modded")
+    _fail_settings_writes_from(monkeypatch, 2)
+    tab.switch_btn.click()
+    assert len(env.errors) == 1
+    title = env.errors[0][0].lower()
+    assert "untouched" not in title and "not recorded" in title
+    assert env.live.read_bytes() == M0  # the save really was switched
+
+
+def test_launch_record_failure_says_the_save_was_switched_and_does_not_start_the_game(env: Env, monkeypatch) -> None:
+    env.seed()
+    env.set_slot_bytes("modded", M0)
+    env.live.write_bytes(V1)
+    make_profile(env)
+    tab = ProfilesTab(env.ctx)
+    select_profile(tab, "Modded")
+    _fail_settings_writes_from(monkeypatch, 2)
+    tab.launch_btn.click()
+    assert env.started == []
+    assert len(env.errors) == 1
+    title = env.errors[0][0].lower()
+    assert "switched" in title and "not recorded" in title
+
+
+def test_single_instance_lock_blocks_a_second_instance_until_released(env: Env) -> None:
+    from ds3modmanager.app import acquire_single_instance
+
+    first = acquire_single_instance(env.ctx.paths)
+    assert first is not None
+    assert acquire_single_instance(env.ctx.paths) is None
+    first.unlock()
+    again = acquire_single_instance(env.ctx.paths)
+    assert again is not None
+    again.unlock()
+
+
+def test_settings_tab_rejects_a_backup_folder_that_overlaps_the_slots_or_is_relative(env: Env, paths: AppPaths) -> None:
+    tab = SettingsTab(env.ctx)
+    tab.backup_edit.setText(str(paths.slots_dir / "vanilla"))
+    tab.save()
+    tab.backup_edit.setText("backups")
+    tab.save()
+    assert len(env.errors) == 2
+    assert load_settings(paths).backup_dir is None

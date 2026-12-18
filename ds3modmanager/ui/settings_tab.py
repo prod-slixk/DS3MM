@@ -14,7 +14,7 @@ from PySide6.QtWidgets import (
 )
 
 from ..context import AppContext
-from ..core.config import ConfigError, detect_game_path, detect_steam_id, save_settings
+from ..core.config import ConfigError, detect_game_path, detect_steam_id, save_settings, validate_backup_dir
 from . import dialogs
 
 
@@ -83,10 +83,17 @@ class SettingsTab(QWidget):
         except ConfigError as exc:
             dialogs.show_error(self, "Invalid SteamID64", str(exc))
             return
+        backup = self.backup_edit.text().strip() or None
+        if backup is not None:
+            try:
+                validate_backup_dir(self.ctx.paths, backup)
+            except ConfigError as exc:
+                dialogs.show_error(self, "Invalid backup folder", str(exc))
+                return
         s = self.ctx.settings
         s.game_path = self.game_edit.text().strip() or None
         s.me2_launcher_path = self.me2_edit.text().strip() or None
-        s.backup_dir = self.backup_edit.text().strip() or None
+        s.backup_dir = backup
         s.steam_id = steam
         try:
             save_settings(self.ctx.paths, s)

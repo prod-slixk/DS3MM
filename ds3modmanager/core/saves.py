@@ -7,6 +7,11 @@ This is the data-loss-critical module. The rules it enforces:
   already been fsynced and verified (size + sha256) against its source.
 * Any failure before that replace leaves the live file untouched and removes
   the temp file.
+* The live slot is recorded as *unknown* before the live file is replaced, then as the
+  target once it has been. A crash or a failed settings write can therefore only leave
+  "unknown" behind, never a stale name that would send the next swap's store-back to the
+  wrong slot.
+* An empty (0-byte) save is never copied into a slot, installed, or restored.
 * A slot copy that is about to be overwritten is archived into the backup
   folder first (if its content differs), and nothing is ever deleted: the app
   has no delete or prune operation, so there is never a way to reach zero
@@ -24,7 +29,7 @@ from pathlib import Path
 from typing import Callable, Iterator
 
 from . import _fs
-from .config import AppPaths, ConfigError, Settings, detect_steam_id, save_settings
+from .config import AppPaths, ConfigError, Settings, detect_steam_id, read_live_slot, save_settings
 
 RESERVED_SLOTS = ("vanilla", "modded")
 GAME_PROCESS = "DarkSoulsIII.exe"
@@ -36,6 +41,14 @@ _TS_FORMAT = "%Y%m%d-%H%M%S-%f"
 
 class SaveError(Exception):
     """A save operation failed or was refused. The live save is left as it was."""
+
+
+class SwapRecordError(SaveError):
+    """The save WAS switched (or slots were set up), but the new state could not be written to settings.
+
+    Unlike other SaveErrors the live file did change. No save data was lost, and the slot is recorded
+    as unknown, so the next switch only backs up instead of storing the live save into a slot.
+    """
 
 
 class GameRunningError(SaveError):
@@ -56,6 +69,7 @@ class SwapResult:
     previous_slot: str | None
     backup: BackupInfo | None
     noop: bool = False
+    store_back_skipped: bool = False  # the live save was empty, so it was not copied into its slot
 
 
 def is_ds3_running(run: Callable = subprocess.run, platform: str = os.name) -> bool:
@@ -149,9 +163,24 @@ class SaveManager:
         try:
             save_settings(self.paths, self.settings)
         except OSError as exc:
-            raise SaveError(
-                f"{what}, but the active slot could not be recorded in settings ({exc}). No save data was lost."
+            raise SwapRecordError(
+                f"{what}, but the active slot could not be recorded in settings ({exc}). No save data was lost; "
+                "the active slot will show as unknown until the next switch."
             ) from exc
+
+    def reload_live_slot(self) -> None:
+        """Adopt the live slot recorded on disk: another window of the app may have changed it.
+
+        No settings file yet means nothing to adopt. A file that cannot be read means the slot is unknown.
+        """
+        if self.paths.settings_file.is_file():
+            self.settings.live_slot = read_live_slot(self.paths)
+
+    def _require_nonempty(self, path: Path, what: str) -> None:
+        with self._io(f"checking {what}"):
+            size = path.stat().st_size
+        if size == 0:
+            raise SaveError(f"{what} is empty (0 bytes), so it was not used. Nothing was changed.")
 
     # ----- slots -----
 
@@ -187,6 +216,7 @@ class SaveManager:
         if self._resolve_slot(name) is not None:
             raise SaveError(f"A slot named {name!r} already exists.")
         live = self._require_live()
+        self._require_nonempty(live, "The live save")
         dest = self.paths.slots_dir / name / live.name
         with self._io(f"creating slot {name!r}"):
             _fs.copy_atomic(live, dest)
@@ -198,6 +228,7 @@ class SaveManager:
         missing = [n for n in RESERVED_SLOTS if self.slot_file(n) is None]
         if not missing:
             return []
+        self._require_nonempty(live, "The live save")
         self._archive(live, "seed")
         for name in missing:
             with self._io(f"seeding slot {name!r}"):
@@ -268,6 +299,7 @@ class SaveManager:
         m = _BACKUP_RE.match(path.name)
         if not m:
             raise SaveError(f"{path.name} is not a backup created by this app.")
+        self._require_nonempty(path, f"The backup {path.name}")
         live = self.find_live_save()
         if live is not None:
             self._archive(live, "pre-restore")
@@ -282,25 +314,48 @@ class SaveManager:
 
         Order of operations: (1) backup the live save, (2) copy it back into its
         own slot, (3) stage + verify the target copy beside the live file,
-        (4) ``os.replace`` it in, (5) record the new live slot.
+        (4) record the live slot as unknown, (5) ``os.replace`` the staged file in,
+        (6) record the new live slot.
         """
         self._check_game()
+        self.reload_live_slot()
         resolved = self._resolve_slot(target)
         source = self.slot_file(resolved) if resolved else None
         if resolved is None or source is None:
             raise SaveError(f"Save slot {target!r} does not exist.")
+        self._require_nonempty(source, f"Save slot {resolved!r}")
         live = self.find_live_save()
         previous = self.settings.live_slot
         if live is not None and previous is not None and previous.casefold() == resolved.casefold():
             return SwapResult(target=resolved, previous_slot=previous, backup=None, noop=True)
 
         backup = self._archive(live, "pre-swap") if live is not None else None  # 1
+        store_back_skipped = False
         if live is not None and previous is not None:
-            self._store_live_in_slot(live, previous)  # 2
+            if live.stat().st_size == 0:  # never overwrite a good slot copy with an empty file
+                store_back_skipped = True
+            else:
+                self._store_live_in_slot(live, previous)  # 2
         dest = live or (self.live_dir() / source.name)
         with self._io("installing the target save"):
             tmp = _fs.stage_copy(source, dest.parent, dest.name)  # 3
-            _fs.commit_staged(tmp, dest)  # 4
+        try:
+            self.settings.live_slot = None  # 4: from here on, "unknown" is the only safe answer
+            with self._io("recording that the save switch is starting"):
+                save_settings(self.paths, self.settings)
+            with self._io("installing the target save"):
+                _fs.commit_staged(tmp, dest)  # 5
+        except SaveError:
+            self.settings.live_slot = previous
+            try:
+                tmp.unlink(missing_ok=True)  # commit_staged already cleans up; this covers a failed marker
+            except OSError:
+                pass
+            try:
+                save_settings(self.paths, self.settings)  # best effort: put the old record back
+            except OSError:
+                pass  # the on-disk record stays "unknown", which is safe
+            raise
         self.settings.live_slot = resolved
-        self._persist("The save was switched")  # 5
-        return SwapResult(target=resolved, previous_slot=previous, backup=backup)
+        self._persist("The save was switched")  # 6
+        return SwapResult(target=resolved, previous_slot=previous, backup=backup, store_back_skipped=store_back_skipped)

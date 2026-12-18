@@ -20,7 +20,7 @@ from PySide6.QtWidgets import (
 )
 
 from ..context import AppContext
-from ..core.saves import RESERVED_SLOTS, SaveError
+from ..core.saves import RESERVED_SLOTS, SaveError, SwapRecordError
 from . import dialogs
 
 _ROLE = Qt.ItemDataRole.UserRole
@@ -101,6 +101,7 @@ class SavesTab(QWidget):
 
     def refresh(self) -> None:
         saves = self.ctx.saves
+        saves.reload_live_slot()  # another window may have switched slots since we last looked
         have_live = False
         try:
             live = saves.find_live_save()
@@ -150,6 +151,11 @@ class SavesTab(QWidget):
             return
         try:
             created = self.ctx.saves.seed_slots()
+        except SwapRecordError as exc:  # the slots were created; only the settings write failed
+            dialogs.show_error(self, "Slots set up, but not recorded", str(exc))
+            self.refresh()
+            self.changed.emit()
+            return
         except SaveError as exc:
             dialogs.show_error(self, "Could not set up slots", str(exc))
             return
@@ -185,6 +191,7 @@ class SavesTab(QWidget):
         if item is None:
             return
         target = item.data(_ROLE)
+        self.ctx.saves.reload_live_slot()
         current = self.ctx.saves.current_slot
         if current and current.casefold() == target.casefold():
             dialogs.show_info(self, "Already live", f"Slot '{target}' is already the live save.")
@@ -204,10 +211,18 @@ class SavesTab(QWidget):
             return
         try:
             result = self.ctx.saves.swap_to(target)
+        except SwapRecordError as exc:  # the live save WAS switched; only the settings write failed
+            dialogs.show_error(self, "Save switched, but not recorded", str(exc))
+            self.refresh()
+            self.changed.emit()
+            return
         except SaveError as exc:
             dialogs.show_error(self, "Switch failed — live save untouched", str(exc))
             return
-        self.status.emit(f"Live save is now '{result.target}'. Backup: {result.backup.path.name if result.backup else 'none needed'}")
+        note = " The live save was empty, so it was not stored into its old slot." if result.store_back_skipped else ""
+        self.status.emit(
+            f"Live save is now '{result.target}'. Backup: {result.backup.path.name if result.backup else 'none needed'}.{note}"
+        )
         self.refresh()
         self.changed.emit()
 
